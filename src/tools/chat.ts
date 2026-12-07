@@ -1,6 +1,8 @@
 import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import type { chat_v1 } from "@googleapis/chat";
+import { Readable } from "node:stream";
+import { decodeInlineFile, inlineFile, type ToolContent } from "./types.js";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
 import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
@@ -999,34 +1001,50 @@ export function createChatTools(
       name: "chat_upload_attachment",
       readOnly: false,
       description:
-        "Upload a local file (up to 200 MB) and post it as an attachment in a Google Chat space, with " +
-        "optional message text and thread reply. Reads the file from disk. Needs scope chat.messages. " +
+        "Upload a file and post it as an attachment in a Google Chat space, with optional message text and " +
+        "thread reply. The file comes from file_path (local server, up to 200 MB) or inline as content_base64 " +
+        "with filename (up to 10 MB). Needs scope chat.messages. " +
         accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
           space,
-          file_path: { type: "string" as const, description: "Local path of the file to upload" },
+          file_path: { type: "string" as const, description: "Local path of the file to upload (local server only)" },
+          content_base64: { type: "string" as const, description: "File bytes, base64-encoded; use instead of file_path" },
+          filename: { type: "string" as const, description: "File name; required with content_base64" },
           text: { type: "string" as const, description: "Optional message text" },
           mime_type: { type: "string" as const, description: "Optional MIME type (guessed from the extension otherwise)" },
           thread_key: { type: "string" as const, description: "Optional client thread key to reply in or start" },
           thread_name: { type: "string" as const, description: "Optional existing thread name (spaces/X/threads/Y)" },
         },
-        required: ["account", "space", "file_path"],
+        required: ["account", "space"],
       },
-      handler: async (args: { account: string; space: string; file_path: string; text?: string; mime_type?: string; thread_key?: string; thread_name?: string }) =>
+      handler: async (args: { account: string; space: string; file_path?: string; content_base64?: string; filename?: string; text?: string; mime_type?: string; thread_key?: string; thread_name?: string }) =>
         withScope(args.account, NEEDS.messagesWrite, scopes, async () => {
-          const size = statSync(args.file_path).size;
-          if (size > 200 * 1024 * 1024) throw new Error("file exceeds Chat's 200 MB limit");
+          if (!args.file_path === !args.content_base64) throw new Error("Provide exactly one of file_path and content_base64.");
+          let filename: string;
+          let body: Readable;
+          let size: number;
+          if (args.content_base64 !== undefined) {
+            if (!args.filename) throw new Error("filename is required with content_base64.");
+            const f = decodeInlineFile({ filename: args.filename, content_base64: args.content_base64 });
+            filename = f.filename;
+            size = f.data.length;
+            body = Readable.from([f.data]);
+          } else {
+            size = statSync(args.file_path!).size;
+            if (size > 200 * 1024 * 1024) throw new Error("file exceeds Chat's 200 MB limit");
+            filename = basename(args.file_path!);
+            body = createReadStream(args.file_path!);
+          }
           const chat = await getClient(args.account);
           const parent = spaceName(args.space);
-          const filename = basename(args.file_path);
           const mimeType = args.mime_type ?? MIME[extname(filename).toLowerCase()] ?? "application/octet-stream";
           const up = await chat.media.upload({
             parent,
             requestBody: { filename },
-            media: { mimeType, body: createReadStream(args.file_path) },
+            media: { mimeType, body },
           } as never);
           const token = (up.data as chat_v1.Schema$UploadAttachmentResponse).attachmentDataRef?.attachmentUploadToken;
           if (!token) throw new Error("upload returned no attachment token");
@@ -1047,7 +1065,8 @@ export function createChatTools(
       name: "chat_download_attachment",
       readOnly: true,
       description:
-        "Save a message's uploaded file attachments into dest_dir (absolute path). Refuses to overwrite. " +
+        "Save a message's uploaded file attachments into dest_dir (absolute path, local server; refuses to " +
+        "overwrite), or omit dest_dir to return them inline (each up to 10 MB). " +
         "Drive-file attachments are skipped (use drive_download). Needs scope chat.messages. " +
         accountDescription(getAccounts),
       inputSchema: {
@@ -1055,15 +1074,33 @@ export function createChatTools(
         properties: {
           account,
           message: { type: "string" as const, description: "Message name (spaces/X/messages/Y)" },
-          dest_dir: { type: "string" as const, description: "Absolute directory to save into" },
+          dest_dir: { type: "string" as const, description: "Absolute directory to save into (local server only). Omit to return inline." },
         },
-        required: ["account", "message", "dest_dir"],
+        required: ["account", "message"],
       },
-      handler: async (args: { account: string; message: string; dest_dir: string }) =>
+      handler: async (args: { account: string; message: string; dest_dir?: string }) =>
         withScope(args.account, NEEDS.messagesRead, scopes, async () => {
           const chat = await getClient(args.account);
           const msg = (await chat.spaces.messages.get({ name: args.message })).data as chat_v1.Schema$Message;
-          mkdirSync(args.dest_dir, { recursive: true });
+          if (!args.dest_dir) {
+            const summary: Array<Record<string, unknown>> = [];
+            const resources: ToolContent[] = [];
+            for (const a of msg.attachment ?? []) {
+              const ref = a.attachmentDataRef?.resourceName;
+              if (!ref) {
+                summary.push({ name: a.contentName, skipped: "not an uploaded file", driveFileId: a.driveDataRef?.driveFileId });
+                continue;
+              }
+              const res = await chat.media.download({ resourceName: ref, alt: "media" } as never, { responseType: "arraybuffer" });
+              const name = basename(a.contentName ?? "attachment");
+              const one = inlineFile(`gchat://${args.message}/${encodeURIComponent(name)}`, name, a.contentType || "application/octet-stream", Buffer.from(res.data as ArrayBuffer));
+              summary.push(JSON.parse((one.content[0] as { text: string }).text));
+              resources.push(one.content[1]);
+            }
+            return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }, ...resources] };
+          }
+          const destDir = args.dest_dir;
+          mkdirSync(destDir, { recursive: true });
           const saved: Array<Record<string, unknown>> = [];
           for (const a of msg.attachment ?? []) {
             const ref = a.attachmentDataRef?.resourceName;
@@ -1071,7 +1108,7 @@ export function createChatTools(
               saved.push({ name: a.contentName, skipped: "not an uploaded file", driveFileId: a.driveDataRef?.driveFileId });
               continue;
             }
-            const dest = join(args.dest_dir, basename(a.contentName ?? "attachment"));
+            const dest = join(destDir, basename(a.contentName ?? "attachment"));
             if (existsSync(dest)) throw new Error(`refusing to overwrite ${dest}`);
             const res = await chat.media.download({ resourceName: ref, alt: "media" } as never, { responseType: "arraybuffer" });
             const buf = Buffer.from(res.data as ArrayBuffer);

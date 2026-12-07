@@ -2,7 +2,7 @@ import { getAuthenticatedClient } from "../auth.js";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { getAccountNames } from "../config.js";
-import type { ToolDef } from "./types.js";
+import { assertInlineSize, decodeInlineFile, inlineFile, inlineFileInput, type InlineFileArg, type ToolDef } from "./types.js";
 import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
 
 async function getGmail(account: string) {
@@ -210,6 +210,7 @@ export interface CreateDraftArgs {
   reply_to_message_id?: string;
   forward_message_id?: string;
   attachment_paths?: string[];
+  attachments?: InlineFileArg[];
 }
 
 /** Resolve reply/forward/attachment arguments into the `message` body Gmail's drafts.create and drafts.update take. */
@@ -286,6 +287,11 @@ async function composeDraftMessage(
       mimeType: "application/octet-stream",
       data: readLocalFile(path),
     });
+  }
+
+  for (const f of args.attachments || []) {
+    const { filename, mimeType, data } = decodeInlineFile(f);
+    input.attachments!.push({ filename, mimeType, data });
   }
 
   const raw = Buffer.from(buildDraftMime(input), "utf-8").toString("base64url");
@@ -370,13 +376,11 @@ const realFs: AttachmentFs = {
   write: (p, data) => writeFileSync(p, data, { flag: "wx" }),
 };
 
-/** Write one attachment into dest_dir. Refuses to overwrite. Returns the saved path and byte count, never the content. */
-export async function downloadAttachment(
+/** Fetch one attachment's bytes, with its path-stripped filename. */
+export async function fetchAttachment(
   gmail: any,
-  args: { message_id: string; attachment_id?: string; filename?: string; dest_dir: string },
-  fsApi: AttachmentFs = realFs
-): Promise<{ path: string; bytes: number }> {
-  if (!isAbsolute(args.dest_dir)) throw new Error(`dest_dir must be an absolute path: ${args.dest_dir}`);
+  args: { message_id: string; attachment_id?: string; filename?: string }
+): Promise<{ name: string; mimeType: string; data: Buffer }> {
   if (!args.attachment_id && !args.filename) throw new Error("Provide attachment_id or filename.");
   const atts = await listAttachments(gmail, args.message_id);
   const att = args.attachment_id
@@ -384,15 +388,26 @@ export async function downloadAttachment(
     : atts.find((a) => a.filename === args.filename);
   if (!att) throw new Error("Attachment not found on that message. Use gmail_list_attachments.");
   // Strip any path components from the sender-controlled filename.
-  const safeName = basename(att.filename.replace(/\\/g, "/")) || "attachment";
-  const target = join(args.dest_dir, safeName);
-  if (fsApi.exists(target)) throw new Error(`Refusing to overwrite existing file: ${target}`);
+  const name = basename(att.filename.replace(/\\/g, "/")) || "attachment";
+  if (att.size) assertInlineSize(att.size, name);
   const res = await gmail.users.messages.attachments.get({
     userId: "me",
     messageId: args.message_id,
     id: att.attachmentId,
   });
-  const data = Buffer.from(res.data.data || "", "base64url");
+  return { name, mimeType: att.mimeType || "application/octet-stream", data: Buffer.from(res.data.data || "", "base64url") };
+}
+
+/** Write one attachment into dest_dir. Refuses to overwrite. Returns the saved path and byte count, never the content. */
+export async function downloadAttachment(
+  gmail: any,
+  args: { message_id: string; attachment_id?: string; filename?: string; dest_dir: string },
+  fsApi: AttachmentFs = realFs
+): Promise<{ path: string; bytes: number }> {
+  if (!isAbsolute(args.dest_dir)) throw new Error(`dest_dir must be an absolute path: ${args.dest_dir}`);
+  const { name, data } = await fetchAttachment(gmail, args);
+  const target = join(args.dest_dir, name);
+  if (fsApi.exists(target)) throw new Error(`Refusing to overwrite existing file: ${target}`);
   fsApi.mkdir(args.dest_dir);
   fsApi.write(target, data);
   return { path: target, bytes: data.length };
@@ -521,7 +536,8 @@ const draftProps = {
   bcc: { type: "string", description: "BCC recipients (comma-separated)" },
   reply_to_message_id: { type: "string", description: "Gmail message ID (same account) to reply to" },
   forward_message_id: { type: "string", description: "Gmail message ID (same account) to forward" },
-  attachment_paths: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach" },
+  attachment_paths: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (local server only)" },
+  attachments: { type: "array", items: inlineFileInput, description: "Files to attach, passed inline as base64" },
 };
 
 const baseGmailTools: ToolDef[] = [
@@ -580,7 +596,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_download_attachment",
     readOnly: false,
-    description: `Save one attachment into dest_dir (absolute path). Refuses to overwrite an existing file. Returns the saved path and byte count, not the content. ${accountDescription()}`,
+    description: `Save one attachment into dest_dir (absolute path, local server; refuses to overwrite), or omit dest_dir to return it inline in the result (up to 10 MB). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -588,12 +604,18 @@ const baseGmailTools: ToolDef[] = [
         message_id: { type: "string", description: "Gmail message ID" },
         attachment_id: { type: "string", description: "Attachment ID from gmail_list_attachments" },
         filename: { type: "string", description: "Attachment filename (alternative to attachment_id)" },
-        dest_dir: { type: "string", description: "Absolute directory to save into" },
+        dest_dir: { type: "string", description: "Absolute directory to save into (local server only). Omit to return the attachment inline." },
       },
-      required: ["account", "message_id", "dest_dir"],
+      required: ["account", "message_id"],
     },
-    handler: async (args: { account: string; message_id: string; attachment_id?: string; filename?: string; dest_dir: string }) =>
-      text(await downloadAttachment(await getGmail(args.account), args)),
+    handler: async (args: { account: string; message_id: string; attachment_id?: string; filename?: string; dest_dir?: string }) => {
+      const gmail = await getGmail(args.account);
+      if (!args.dest_dir) {
+        const { name, mimeType, data } = await fetchAttachment(gmail, args);
+        return inlineFile(`gmail://${args.message_id}/${encodeURIComponent(name)}`, name, mimeType, data, { messageId: args.message_id });
+      }
+      return text(await downloadAttachment(gmail, { ...args, dest_dir: args.dest_dir }));
+    },
   },
   {
     name: "gmail_modify_labels",
@@ -840,8 +862,9 @@ const baseGmailTools: ToolDef[] = [
         attachment_paths: {
           type: "array",
           items: { type: "string" },
-          description: "Absolute local file paths to attach",
+          description: "Absolute local file paths to attach (local server only)",
         },
+        attachments: { type: "array", items: inlineFileInput, description: "Files to attach, passed inline as base64" },
       },
       required: ["account", "to", "subject", "body"],
     },
