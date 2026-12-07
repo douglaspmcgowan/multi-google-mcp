@@ -20,7 +20,7 @@ Every tool takes an `account` parameter so Claude knows which Google account to 
 - `gmail_update_draft` — replace a draft's content (same arguments as `gmail_draft` plus `draft_id`)
 - `gmail_delete_draft` — delete a draft
 - `gmail_list_attachments` — filename, MIME type, size and attachment id for a message
-- `gmail_download_attachment` — save one attachment into an absolute `dest_dir`; refuses to overwrite; returns path and byte count
+- `gmail_download_attachment` — save one attachment into an absolute `dest_dir` (refuses to overwrite; returns path and byte count), or return it inline without `dest_dir`
 - `gmail_modify_labels` — add or remove labels (by name or id) on messages or a thread; `gmail_archive` and `gmail_mark_read` are thin wrappers. There is no message trash or delete tool.
 - `gmail_read_thread` — every message in a thread with plain-text bodies
 - `gmail_search_all` — search all (or chosen) accounts at once, grouped by account; one failing account does not fail the rest
@@ -226,6 +226,8 @@ Claude Code will pick the right tool and use the account label you specified.
 ## Remote Connector (claude.ai)
 
 `node dist/index.js --http` (or `MCP_TRANSPORT=http`) serves the same tools over Streamable HTTP on `127.0.0.1:$MULTI_GOOGLE_PORT` (default 47887), protected by its own OAuth 2.1 server (DCR with host approval via `npm run clients:approve`, PKCE S256, browser-bound sign-in, rotating refresh tokens) whose sign-in step is Google (a secret-less Web sign-in client, `MULTI_GOOGLE_SIGNIN_CLIENT_ID`, verifying an ID token; limited to `ALLOWED_EMAILS`, which lists every Google account allowed to sign in, e.g. `douglaspmcgowan@gmail.com,dpm5970@berkeley.edu`). Any Claude account can add the connector and sign in with an allowed Google account; each new Claude client needs `npm run clients:approve -- <id>` once. State and Google tokens live in an AES-256-GCM file keyed by `MULTI_GOOGLE_STORE_KEY` (`npm run store:keygen`, `npm run store:migrate`); the key sits in HKCU beside the store, so encryption protects leaked copies of the file, not a local account compromise. The connector runs only after Douglas logs in to the host. Host setup: [deploy/README.md](deploy/README.md).
+
+**Files over the connector travel inline.** The connector refuses any local path argument (`destination_path`, `source_path`, `file_path`, `dest_dir`, `attachment_paths`), so every file tool also works without one: omit the path on `drive_download`, `drive_export`, `drive_download_revision`, `gmail_download_attachment` and `chat_download_attachment` to get the bytes back as an embedded resource (text formats as text, others base64), or on `slides_save_thumbnail` to get an image; pass `content_base64` (with `name` / `filename`) to `drive_upload` and `chat_upload_attachment`, and `attachments: [{filename, content_base64, mime_type}]` to `gmail_draft` and `gmail_update_draft`. Inline files are capped at 10 MB each (`INLINE_MAX_BYTES`, `src/tools/types.ts`).
 
 ## Troubleshooting
 

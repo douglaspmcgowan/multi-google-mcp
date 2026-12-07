@@ -321,24 +321,24 @@ export function createSlidesTools(
 
       readOnly: false,
       description:
-        "Render a slide's thumbnail and save the PNG to a local path. Writes a local file, so it " +
-        `is a write tool; use slides_get_thumbnail for just the URL. ${accountDescription(getAccounts)}`,
+        "Render a slide's thumbnail as PNG: saved to destination_path (local server), or returned inline " +
+        `as an image without it. Use slides_get_thumbnail for just the URL. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
           presentation_id: presentationId,
           slide_id: { type: "string" as const, description: "Slide object ID" },
-          destination_path: { type: "string" as const, description: "Where to write the PNG" },
+          destination_path: { type: "string" as const, description: "Where to write the PNG (local server only). Omit to return the image inline." },
           size: { type: "string" as const, description: "SMALL, MEDIUM or LARGE (default)" },
         },
-        required: ["account", "presentation_id", "slide_id", "destination_path"],
+        required: ["account", "presentation_id", "slide_id"],
       },
       handler: async (args: {
         account: string;
         presentation_id: string;
         slide_id: string;
-        destination_path: string;
+        destination_path?: string;
         size?: string;
       }) => {
         const slides = await getClient(args.account);
@@ -348,6 +348,14 @@ export function createSlidesTools(
         const image = await fetch(url);
         if (!image.ok) throw new Error(`thumbnail download failed: HTTP ${image.status}`);
         const bytes = Buffer.from(await image.arrayBuffer());
+        if (!args.destination_path) {
+          return {
+            content: [
+              { type: "text" as const, text: JSON.stringify({ slideId: args.slide_id, byteCount: bytes.length, inline: true }) },
+              { type: "image" as const, data: bytes.toString("base64"), mimeType: "image/png" },
+            ],
+          };
+        }
         fs.mkdirSync(path.dirname(args.destination_path), { recursive: true });
         fs.writeFileSync(args.destination_path, bytes);
         return asText({ slideId: args.slide_id, path: args.destination_path, byteCount: bytes.length });

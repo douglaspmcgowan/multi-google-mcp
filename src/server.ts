@@ -11,7 +11,7 @@ import { chatTools } from "./tools/chat.js";
 import { formsTools } from "./tools/forms.js";
 import { tasksTools } from "./tools/tasks.js";
 import { contactsTools } from "./tools/contacts.js";
-import { filterTools, type ToolDef } from "./tools/types.js";
+import { filterTools, type ToolDef, type ToolResult } from "./tools/types.js";
 import { reauthCommand } from "./scopes.js";
 import { getAccountNames, isReadOnlyMode, loadConfig } from "./config.js";
 import { jsonSchemaToZod } from "./schema.js";
@@ -38,8 +38,6 @@ export interface ServerOptions {
     audit: (entry: { tool: string; account: string | null; ok: boolean }) => void;
   };
 }
-
-type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 
 function errorResult(args: any, error: any): ToolResult {
   const message = error?.message || String(error);
