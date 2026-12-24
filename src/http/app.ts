@@ -219,6 +219,35 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
     }
   });
 
+  // Possession of this capability authorizes one streamed file read; never log its URL or token.
+  app.all(driveDownloadPath, async (req: Request, res: Response) => {
+    if (req.method !== "GET") return void res.status(405).set("Allow", "GET").type("text/plain").send("Use GET.");
+    try {
+      const transfer = await takeDriveDownloadLink(String(req.params.token ?? ""));
+      if (!transfer) return void res.status(410).type("text/plain").send("This download link expired or was already used.");
+      const fallbackName = Array.from(transfer.filename, (char) => {
+        const code = char.charCodeAt(0);
+        return code < 0x20 || code > 0x7e || char === '"' ? "_" : char;
+      }).join("");
+      const encodedName = encodeURIComponent(transfer.filename).replace(/[!'()*]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+      res.status(200);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Type", transfer.mimeType);
+      res.setHeader("Content-Length", String(transfer.size));
+      res.setHeader("Content-Disposition", "attachment; filename=\"" + fallbackName + "\"; filename*=UTF-8''" + encodedName);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      try {
+        await pipeline(transfer.body, res);
+      } catch {
+        if (!res.headersSent) res.status(502).type("text/plain").send("Drive download failed.");
+        else res.destroy();
+      }
+    } catch {
+      if (!res.headersSent) res.status(502).type("text/plain").send("Drive download failed.");
+      else res.destroy();
+    }
+  });
+
   app.get("/", (_req, res) => void res.type("text/html").send(`<!doctype html><title>multi-google</title><p>multi-google MCP connector. Endpoint: ${escapeHtml(resourceUrl.href)}</p>`));
 
   // Last-resort handler: never echo request data or stacks.
