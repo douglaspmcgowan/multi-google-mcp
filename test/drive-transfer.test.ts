@@ -204,7 +204,7 @@ test("drive_transfer rejects same-size ZIP entries with a bad CRC", async () => 
     () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
     /checksum did not match/
   );
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 0, "CRC validation runs before the extraction folder is created");
 });
 
 test("drive_transfer rejects oversized compressed ZIPs before downloading them", async () => {
