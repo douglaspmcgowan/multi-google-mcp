@@ -74,11 +74,13 @@ function resultJson(result: any): any {
 
 function fakeDrive(archive: Buffer, calls: any[] = [], metadataSize = archive.length) {
   let next = 0;
+  let mediaReads = 0;
   return {
+    get mediaReads() { return mediaReads; },
     files: {
       get: async (params: any, options?: any) => {
         if (params.fields) return { data: { id: params.fileId, name: "photos.zip", mimeType: "application/zip", size: String(metadataSize) } };
-        if (params.alt === "media") return { data: Readable.from([archive]) };
+        if (params.alt === "media") { mediaReads++; return { data: Readable.from([archive]) }; }
         throw new Error("unexpected files.get call");
       },
       create: async (request: any) => {
@@ -216,4 +218,5 @@ test("drive_transfer rejects oversized compressed ZIPs before downloading them",
     /compressed size limit/
   );
   assert.equal(calls.length, 0);
+  assert.equal(drive.mediaReads, 0);
 });
