@@ -621,6 +621,7 @@ test("Drive download capability streams one file once and rejects replay", async
   const response = await fetch(issued.url);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("content-length"), null);
   assert.equal(response.headers.get("content-disposition"), 'attachment; filename="photos.zip"; filename*=UTF-8\'\'photos.zip');
   assert.equal(await response.text(), "large payload");
   const replay = await fetch(issued.url);
