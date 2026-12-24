@@ -81,7 +81,7 @@ test("drive_transfer is one tool with bounded unzip, one-use download, and resum
   const tool = createDriveTransferTool(() => drive as never, () => ({
     request: async (request: any) => {
       calls.push({ request });
-      return { headers: { location: "https://www.googleapis.com/upload/drive/v3/files?upload_id=one-file" } };
+      return { headers: new Headers({ location: "https://www.googleapis.com/upload/drive/v3/files?upload_id=one-file" }) };
     },
   } as never), () => links);
 
