@@ -233,7 +233,6 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
       res.status(200);
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Content-Type", transfer.mimeType);
-      res.setHeader("Content-Length", String(transfer.size));
       res.setHeader("Content-Disposition", "attachment; filename=\"" + fallbackName + "\"; filename*=UTF-8''" + encodedName);
       res.setHeader("X-Content-Type-Options", "nosniff");
       try {
