@@ -3,6 +3,7 @@ import { gmailTools } from "./tools/gmail.js";
 import { calendarTools } from "./tools/calendar.js";
 import { meetTools } from "./tools/meet.js";
 import { driveTools } from "./tools/drive.js";
+import { driveTransferTool } from "./tools/drive-transfer.js";
 import { docsTools } from "./tools/docs.js";
 import { slidesTools } from "./tools/slides.js";
 import { sheetsTools } from "./tools/sheets.js";
@@ -22,6 +23,7 @@ export const allTools: ToolDef[] = [
   ...calendarTools,
   ...meetTools,
   ...driveTools,
+  driveTransferTool,
   ...docsTools,
   ...slidesTools,
   ...sheetsTools,
