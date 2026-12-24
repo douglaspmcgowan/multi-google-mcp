@@ -16,7 +16,7 @@ function crc32(data: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function zip(entries: Array<{ name: string; data?: string; declaredSize?: number }>): Buffer {
+function zip(entries: Array<{ name: string; data?: string; declaredSize?: number; deflate?: boolean }>): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -25,7 +25,7 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     const data = Buffer.from(entry.data ?? "");
     const declared = entry.declaredSize ?? data.length;
     const checksum = crc32(data);
-    const method = declared > data.length ? 8 : 0;
+    const method = entry.deflate || declared > data.length ? 8 : 0;
     const compressed = method === 8 ? deflateRawSync(data) : data;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -95,7 +95,7 @@ function fakeDrive(archive: Buffer, calls: any[] = [], metadataSize = archive.le
 
 test("drive_transfer is one tool with bounded unzip, one-use download, and resumable upload operations", async () => {
   const archive = zip([
-    { name: "2026/photo.jpg", data: "photo bytes" },
+    { name: "2026/photo.jpg", data: "photo bytes", deflate: true },
     { name: "2026/notes.txt", data: "notes" },
   ]);
   const calls: any[] = [];
@@ -219,4 +219,30 @@ test("drive_transfer rejects oversized compressed ZIPs before downloading them",
   );
   assert.equal(calls.length, 0);
   assert.equal(drive.mediaReads, 0);
+});
+
+test("drive_transfer extracts valid deflated ZIP entries and checks their CRC", async () => {
+  const archive = zip([{ name: "nested/video.mp4", data: "deflated bytes", deflate: true }]);
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  const tool = createDriveTransferTool(() => drive as never);
+  const result = resultJson(await tool.handler({ account: "p", operation: "unzip", file_id: "archive" }));
+  assert.equal(result.file_count, 1);
+  assert.equal(calls.at(-1).bytes.toString(), "deflated bytes");
+  assert.equal(calls.at(-1).request.requestBody.mimeType, "video/mp4");
+});
+
+test("drive_transfer rejects ZIP file/directory path conflicts before Drive writes", async () => {
+  const archive = zip([
+    { name: "same", data: "file" },
+    { name: "same/child.txt", data: "child" },
+  ]);
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  const tool = createDriveTransferTool(() => drive as never);
+  await assert.rejects(
+    () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
+    /file and folder paths conflict/
+  );
+  assert.equal(calls.length, 0);
 });
