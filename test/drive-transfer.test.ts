@@ -29,11 +29,18 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     central.writeUInt16LE(0, 8);
     central.writeUInt16LE(0, 10);
     central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(declared, 24);
+    const centralExtra = declared > 0xffffffff ? Buffer.alloc(12) : Buffer.alloc(0);
+    if (centralExtra.length) {
+      centralExtra.writeUInt16LE(1, 0);
+      centralExtra.writeUInt16LE(8, 2);
+      centralExtra.writeBigUInt64LE(BigInt(declared), 4);
+    }
+    central.writeUInt32LE(declared > 0xffffffff ? 0xffffffff : declared, 24);
     central.writeUInt16LE(name.length, 28);
+    central.writeUInt16LE(centralExtra.length, 30);
     central.writeUInt32LE(offset, 42);
     locals.push(local, name, data);
-    centrals.push(central, name);
+    centrals.push(central, name, centralExtra);
     offset += local.length + name.length + data.length;
   }
   const central = Buffer.concat(centrals);
