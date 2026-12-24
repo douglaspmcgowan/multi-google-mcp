@@ -4,11 +4,13 @@ import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
+import { pipeline } from "node:stream/promises";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpServer } from "../server.js";
 import { setConfigBackend } from "../config.js";
+import { configureDriveDownloadLinks, takeDriveDownloadLink } from "../tools/drive-transfer.js";
 import { EncryptedStore } from "./store.js";
 import { BINDING_COOKIE, BINDING_COOKIE_OPTIONS, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
 
@@ -100,6 +102,8 @@ export interface ConnectorAppOptions {
 
 export function createConnectorApp(opts: ConnectorAppOptions) {
   const base = new URL(opts.publicBaseUrl.replace(/\/+$/, "") + "/");
+  const driveDownloadPath = new URL("drive-transfer/download/:token", base).pathname;
+  configureDriveDownloadLinks(opts.publicBaseUrl);
   const issuer = new URL(base.origin + base.pathname.replace(/\/$/, ""));
   const resourceUrl = new URL("mcp", base);
   const googleCallback = new URL("oauth/google/callback", base).href;
