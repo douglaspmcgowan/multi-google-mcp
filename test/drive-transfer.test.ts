@@ -16,12 +16,12 @@ function crc32(data: Buffer): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-function zip(entries: Array<{ name: string; data?: string; declaredSize?: number; deflate?: boolean }>): Buffer {
+function zip(entries: Array<{ name: string; data?: string; declaredSize?: number; deflate?: boolean; rawName?: Buffer }>): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
   for (const entry of entries) {
-    const name = Buffer.from(entry.name);
+    const name = entry.rawName ?? Buffer.from(entry.name);
     const data = Buffer.from(entry.data ?? "");
     const declared = entry.declaredSize ?? data.length;
     const checksum = crc32(data);
@@ -245,4 +245,17 @@ test("drive_transfer rejects ZIP file/directory path conflicts before Drive writ
     /file and folder paths conflict/
   );
   assert.equal(calls.length, 0);
+});
+
+test("drive_transfer decodes legacy ZIP entry names as CP437", async () => {
+  const archive = zip([{
+    name: "unused",
+    rawName: Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x78, 0x74]),
+    data: "legacy name",
+  }]);
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  const tool = createDriveTransferTool(() => drive as never);
+  await tool.handler({ account: "p", operation: "unzip", file_id: "archive" });
+  assert.equal(calls.at(-1).request.requestBody.name, "café.txt");
 });
