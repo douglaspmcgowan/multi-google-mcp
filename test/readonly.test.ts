@@ -36,7 +36,7 @@ const EXPECTED_WRITES = [
   "gmail_trash", "gmail_untrash", "gmail_send_draft", "gmail_create_label", "gmail_update_label", "gmail_delete_label",
   "gmail_create_filter", "gmail_delete_filter", "gmail_set_vacation", "gmail_update_signature",
   "calendar_create_event", "calendar_update_event", "calendar_rsvp", "calendar_delete_event",
-  "drive_download", "drive_export", "drive_share", "drive_unshare", "drive_create", "drive_update_content",
+  "drive_download", "drive_export", "drive_transfer", "drive_share", "drive_unshare", "drive_create", "drive_update_content",
   "drive_upload", "drive_rename", "drive_move", "drive_copy", "drive_trash", "drive_untrash",
   "docs_add_comment", "docs_reply_comment", "docs_resolve_comment", "docs_add_tab", "docs_rename_tab",
   "docs_delete_tab", "docs_write_tab", "docs_write_markdown", "docs_append_to_tab", "docs_replace_text",
