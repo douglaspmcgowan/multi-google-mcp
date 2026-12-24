@@ -7,6 +7,15 @@ import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import { createDriveTransferTool, DriveDownloadLinks } from "../src/tools/drive-transfer.js";
 
+function crc32(data: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
 function zip(entries: Array<{ name: string; data?: string; declaredSize?: number }>): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
@@ -15,6 +24,7 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     const name = Buffer.from(entry.name);
     const data = Buffer.from(entry.data ?? "");
     const declared = entry.declaredSize ?? data.length;
+    const checksum = crc32(data);
     const method = declared > data.length ? 8 : 0;
     const compressed = method === 8 ? deflateRawSync(data) : data;
     const local = Buffer.alloc(30);
@@ -22,6 +32,7 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0, 6);
     local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(checksum, 14);
     local.writeUInt32LE(compressed.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(name.length, 26);
@@ -31,6 +42,7 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0, 8);
     central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(checksum, 16);
     central.writeUInt32LE(compressed.length, 20);
     const centralExtra = declared > 0xffffffff ? Buffer.alloc(12) : Buffer.alloc(0);
     if (centralExtra.length) {
@@ -104,6 +116,7 @@ test("drive_transfer is one tool with bounded unzip, one-use download, and resum
   assert.equal(calls[0].request.requestBody.parents[0], "destination");
   assert.deepEqual(calls.slice(-2).map((c) => c.request.requestBody.name), ["photo.jpg", "notes.txt"]);
   assert.deepEqual(calls.slice(-2).map((c) => c.bytes.toString()), ["photo bytes", "notes"]);
+  assert.deepEqual(calls.slice(-2).map((c) => c.request.requestBody.mimeType), ["image/jpeg", "text/plain"]);
 
   const link = resultJson(await tool.handler({ account: "p", operation: "download_link", file_id: "archive" }));
   assert.match(link.url, /^https:\/\/connector\.example\/base\/drive-transfer\/download\/[A-Za-z0-9_-]+$/);
@@ -178,4 +191,18 @@ test("drive_transfer rejects ZIPs over the entry-count limit before Drive writes
     /entry count exceeds/
   );
   assert.equal(calls.length, 0);
+});
+
+test("drive_transfer rejects same-size ZIP entries with a bad CRC", async () => {
+  const archive = zip([{ name: "photo.jpg", data: "same bytes" }]);
+  const centralOffset = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  archive.writeUInt32LE(0, centralOffset + 16);
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  const tool = createDriveTransferTool(() => drive as never);
+  await assert.rejects(
+    () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
+    /checksum did not match/
+  );
+  assert.equal(calls.length, 1);
 });
