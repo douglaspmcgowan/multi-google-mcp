@@ -167,3 +167,15 @@ test("download links are single-use and expire after the requested TTL", async (
   assert.equal(await links.take(expired.url.split("/").at(-1)!), undefined);
   assert.throws(() => links.issue("p", "three", "bad.bin", "application/octet-stream", 1, 31), /between 1 and 30/);
 });
+
+test("drive_transfer rejects ZIPs over the entry-count limit before Drive writes", async () => {
+  const archive = zip(Array.from({ length: 10_001 }, (_, index) => ({ name: `folder-${index}/` })));
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  const tool = createDriveTransferTool(() => drive as never);
+  await assert.rejects(
+    () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
+    /entry count exceeds/
+  );
+  assert.equal(calls.length, 0);
+});
