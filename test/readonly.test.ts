@@ -3,6 +3,7 @@ import test from "node:test";
 import { gmailTools } from "../src/tools/gmail.js";
 import { calendarTools } from "../src/tools/calendar.js";
 import { driveTools } from "../src/tools/drive.js";
+import { driveTransferTool } from "../src/tools/drive-transfer.js";
 import { docsTools } from "../src/tools/docs.js";
 import { slidesTools } from "../src/tools/slides.js";
 import { sheetsTools } from "../src/tools/sheets.js";
@@ -19,6 +20,7 @@ const all = [
   ...gmailTools,
   ...calendarTools,
   ...driveTools,
+  driveTransferTool,
   ...docsTools,
   ...slidesTools,
   ...sheetsTools,
