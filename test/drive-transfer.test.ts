@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { deflateRawSync } from "node:zlib";
 import test from "node:test";
 import { createDriveTransferTool, DriveDownloadLinks } from "../src/tools/drive-transfer.js";
 
@@ -14,12 +15,14 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     const name = Buffer.from(entry.name);
     const data = Buffer.from(entry.data ?? "");
     const declared = entry.declaredSize ?? data.length;
+    const method = declared > data.length ? 8 : 0;
+    const compressed = method === 8 ? deflateRawSync(data) : data;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
     local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(0, 8);
-    local.writeUInt32LE(data.length, 18);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(compressed.length, 18);
     local.writeUInt32LE(data.length, 22);
     local.writeUInt16LE(name.length, 26);
     const central = Buffer.alloc(46);
@@ -27,8 +30,8 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
     central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(0, 10);
-    central.writeUInt32LE(data.length, 20);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(compressed.length, 20);
     const centralExtra = declared > 0xffffffff ? Buffer.alloc(12) : Buffer.alloc(0);
     if (centralExtra.length) {
       centralExtra.writeUInt16LE(1, 0);
@@ -39,9 +42,9 @@ function zip(entries: Array<{ name: string; data?: string; declaredSize?: number
     central.writeUInt16LE(name.length, 28);
     central.writeUInt16LE(centralExtra.length, 30);
     central.writeUInt32LE(offset, 42);
-    locals.push(local, name, data);
+    locals.push(local, name, compressed);
     centrals.push(central, name, centralExtra);
-    offset += local.length + name.length + data.length;
+    offset += local.length + name.length + compressed.length;
   }
   const central = Buffer.concat(centrals);
   const end = Buffer.alloc(22);
