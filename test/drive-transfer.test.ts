@@ -1,0 +1,158 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { Readable } from "node:stream";
+import test from "node:test";
+import { createDriveTransferTool, DriveDownloadLinks } from "../src/tools/drive-transfer.js";
+
+function zip(entries: Array<{ name: string; data?: string; declaredSize?: number }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name);
+    const data = Buffer.from(entry.data ?? "");
+    const declared = entry.declaredSize ?? data.length;
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(declared, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, name, data);
+    centrals.push(central, name);
+    offset += local.length + name.length + data.length;
+  }
+  const central = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(central.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, central, end]);
+}
+
+function resultJson(result: any): any {
+  return JSON.parse(result.content[0].text);
+}
+
+function fakeDrive(archive: Buffer, calls: any[] = []) {
+  let next = 0;
+  return {
+    files: {
+      get: async (params: any, options?: any) => {
+        if (params.fields) return { data: { id: params.fileId, name: "photos.zip", mimeType: "application/zip", size: String(archive.length) } };
+        if (params.alt === "media") return { data: Readable.from([archive]) };
+        throw new Error("unexpected files.get call");
+      },
+      create: async (request: any) => {
+        const chunks: Buffer[] = [];
+        if (request.media?.body) for await (const chunk of request.media.body) chunks.push(Buffer.from(chunk));
+        calls.push({ request, bytes: Buffer.concat(chunks) });
+        return { data: { id: `id-${++next}` } };
+      },
+    },
+  };
+}
+
+test("drive_transfer is one tool with bounded unzip, one-use download, and resumable upload operations", async () => {
+  const archive = zip([
+    { name: "2026/photo.jpg", data: "photo bytes" },
+    { name: "2026/notes.txt", data: "notes" },
+  ]);
+  const calls: any[] = [];
+  const drive = fakeDrive(archive, calls);
+  let now = 1_000;
+  const links = new DriveDownloadLinks("https://connector.example/base/", () => drive as never, () => now);
+  const tool = createDriveTransferTool(() => drive as never, () => ({
+    request: async (request: any) => {
+      calls.push({ request });
+      return { headers: { location: "https://www.googleapis.com/upload/drive/v3/files?upload_id=one-file" } };
+    },
+  } as never), () => links);
+
+  assert.equal(tool.name, "drive_transfer");
+  assert.equal(tool.readOnly, false);
+
+  const unpacked = resultJson(await tool.handler({ account: "p", operation: "unzip", file_id: "archive", parent_id: "destination" }));
+  assert.equal(unpacked.file_count, 2);
+  assert.equal(calls[0].request.requestBody.mimeType, "application/vnd.google-apps.folder");
+  assert.equal(calls[0].request.requestBody.parents[0], "destination");
+  assert.deepEqual(calls.slice(-2).map((c) => c.request.requestBody.name), ["photo.jpg", "notes.txt"]);
+  assert.deepEqual(calls.slice(-2).map((c) => c.bytes.toString()), ["photo bytes", "notes"]);
+
+  const link = resultJson(await tool.handler({ account: "p", operation: "download_link", file_id: "archive" }));
+  assert.match(link.url, /^https:\/\/connector\.example\/base\/drive-transfer\/download\/[A-Za-z0-9_-]+$/);
+  assert.equal(link.filename, "photos.zip");
+  assert.equal(link.expires_at, new Date(now + 30 * 60_000).toISOString());
+  const token = link.url.split("/").at(-1)!;
+  const claimed = await links.take(token);
+  assert.ok(claimed);
+  assert.equal((await links.take(token)), undefined);
+  now += 31 * 60_000;
+  assert.equal(await links.take(token), undefined);
+
+  const uploaded = resultJson(await tool.handler({
+    account: "p", operation: "begin_upload", name: "render.mp4", parent_id: "destination",
+    mime_type: "video/mp4", size: 500_000_000,
+  }));
+  assert.equal(uploaded.session_uri, "https://www.googleapis.com/upload/drive/v3/files?upload_id=one-file");
+  const request = calls.at(-1).request;
+  assert.equal(request.method, "POST");
+  assert.equal(request.headers["x-upload-content-length"], "500000000");
+  assert.deepEqual(request.data, { name: "render.mp4", parents: ["destination"] });
+});
+
+test("drive_transfer rejects archive path traversal and declared unpacked-size overflow before creating Drive files", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "drive-transfer-test-"));
+  try {
+    for (const [name, declaredSize, expected] of [
+      ["../outside.txt", 1, /unsafe ZIP entry/],
+      ["C:/outside.txt", 1, /unsafe ZIP entry/],
+      ["huge.bin", 20 * 1024 ** 3 + 1, /unpacked size limit/],
+    ] as const) {
+      const archive = zip([{ name, data: "x", declaredSize }]);
+      const archivePath = path.join(dir, "bad.zip");
+      await writeFile(archivePath, archive);
+      const calls: any[] = [];
+      const drive = fakeDrive(archive, calls);
+      const tool = createDriveTransferTool(() => drive as never);
+      await assert.rejects(
+        () => tool.handler({ account: "p", operation: "unzip", file_id: "archive", parent_id: "destination" }),
+        expected
+      );
+      assert.equal(calls.length, 0);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("download links are single-use and expire after the requested TTL", async () => {
+  let now = 10_000;
+  const drive = fakeDrive(Buffer.from("large file"));
+  const links = new DriveDownloadLinks("https://connector.example/", () => drive as never, () => now);
+  const issued = links.issue("p", "one", "large.bin", "application/octet-stream", 11, 5);
+  assert.equal(issued.expiresAt, now + 5 * 60_000);
+  const token = issued.url.split("/").at(-1)!;
+  assert.ok(await links.take(token));
+  assert.equal(await links.take(token), undefined);
+  const expired = links.issue("p", "two", "other.bin", "application/octet-stream", 12, 1);
+  now += 60_001;
+  assert.equal(await links.take(expired.url.split("/").at(-1)!), undefined);
+  assert.throws(() => links.issue("p", "three", "bad.bin", "application/octet-stream", 1, 31), /between 1 and 30/);
+});
