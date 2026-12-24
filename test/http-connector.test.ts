@@ -609,7 +609,13 @@ test("rate limits key on the forwarded client IP from the loopback proxy", async
 });
 
 test("Drive download capability streams one file once and rejects replay", async () => {
-  const drive = { files: { get: async () => ({ data: Readable.from([Buffer.from("large payload")]) }) } };
+  const drive = {
+    files: {
+      get: async (params: any) => params.fields
+        ? { data: { name: "photos.zip", mimeType: "application/zip", size: "13" } }
+        : { data: Readable.from([Buffer.from("large payload")]) },
+    },
+  };
   const links = configureDriveDownloadLinks(base, () => drive as never);
   const issued = links.issue("work", "one-file", "photos.zip", "application/zip", 13, 2);
   const response = await fetch(issued.url);
