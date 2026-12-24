@@ -72,12 +72,12 @@ function resultJson(result: any): any {
   return JSON.parse(result.content[0].text);
 }
 
-function fakeDrive(archive: Buffer, calls: any[] = []) {
+function fakeDrive(archive: Buffer, calls: any[] = [], metadataSize = archive.length) {
   let next = 0;
   return {
     files: {
       get: async (params: any, options?: any) => {
-        if (params.fields) return { data: { id: params.fileId, name: "photos.zip", mimeType: "application/zip", size: String(archive.length) } };
+        if (params.fields) return { data: { id: params.fileId, name: "photos.zip", mimeType: "application/zip", size: String(metadataSize) } };
         if (params.alt === "media") return { data: Readable.from([archive]) };
         throw new Error("unexpected files.get call");
       },
@@ -205,4 +205,15 @@ test("drive_transfer rejects same-size ZIP entries with a bad CRC", async () => 
     /checksum did not match/
   );
   assert.equal(calls.length, 1);
+});
+
+test("drive_transfer rejects oversized compressed ZIPs before downloading them", async () => {
+  const calls: any[] = [];
+  const drive = fakeDrive(Buffer.from("not downloaded"), calls, 5 * 1024 ** 3 + 1);
+  const tool = createDriveTransferTool(() => drive as never);
+  await assert.rejects(
+    () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
+    /compressed size limit/
+  );
+  assert.equal(calls.length, 0);
 });
