@@ -133,6 +133,7 @@ test("drive_transfer rejects archive path traversal and declared unpacked-size o
     for (const [name, declaredSize, expected] of [
       ["../outside.txt", 1, /unsafe ZIP entry/],
       ["C:/outside.txt", 1, /unsafe ZIP entry/],
+      [Array(102).fill("a").join("/") + "/leaf.txt", 1, /path depth/],
       ["huge.bin", 20 * 1024 ** 3 + 1, /unpacked size limit/],
     ] as const) {
       const archive = zip([{ name, data: "x", declaredSize }]);
