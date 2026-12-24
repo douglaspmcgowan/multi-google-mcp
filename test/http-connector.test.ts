@@ -3,6 +3,7 @@ import test from "node:test";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
+import { Readable } from "node:stream";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
@@ -12,6 +13,7 @@ import { EncryptedStore } from "../src/http/store.js";
 import { createConnectorApp, fileAuditor, googleSignIn } from "../src/http/app.js";
 import { approveClient, isAllowedRedirect, MAX_CLIENTS, PENDING_CLIENT_TTL_MS, REFRESH_TTL_MS } from "../src/http/provider.js";
 import { setConfigBackend } from "../src/config.js";
+import { configureDriveDownloadLinks } from "../src/tools/drive-transfer.js";
 import { OAuth2Client } from "google-auth-library";
 
 const CLAUDE_CB = "https://claude.ai/api/mcp/auth_callback";
@@ -604,4 +606,24 @@ test("rate limits key on the forwarded client IP from the loopback proxy", async
   } finally {
     store.update((s) => void (s.clients = saved));
   }
+});
+
+test("Drive download capability streams one file once and rejects replay", async () => {
+  const drive = {
+    files: {
+      get: async (params: any) => params.fields
+        ? { data: { name: "photos.zip", mimeType: "application/zip", size: "13" } }
+        : { data: Readable.from([Buffer.from("large payload")]) },
+    },
+  };
+  const links = configureDriveDownloadLinks(base, () => drive as never);
+  const issued = links.issue("work", "one-file", "photos.zip", "application/zip", 13, 2);
+  const response = await fetch(issued.url);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("content-length"), null);
+  assert.equal(response.headers.get("content-disposition"), 'attachment; filename="photos.zip"; filename*=UTF-8\'\'photos.zip');
+  assert.equal(await response.text(), "large payload");
+  const replay = await fetch(issued.url);
+  assert.equal(replay.status, 410);
 });

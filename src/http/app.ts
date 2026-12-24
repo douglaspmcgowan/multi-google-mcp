@@ -4,11 +4,13 @@ import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
+import { pipeline } from "node:stream/promises";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpServer } from "../server.js";
 import { setConfigBackend } from "../config.js";
+import { configureDriveDownloadLinks, takeDriveDownloadLink } from "../tools/drive-transfer.js";
 import { EncryptedStore } from "./store.js";
 import { BINDING_COOKIE, BINDING_COOKIE_OPTIONS, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
 
@@ -100,6 +102,8 @@ export interface ConnectorAppOptions {
 
 export function createConnectorApp(opts: ConnectorAppOptions) {
   const base = new URL(opts.publicBaseUrl.replace(/\/+$/, "") + "/");
+  const driveDownloadPath = new URL("drive-transfer/download/:token", base).pathname;
+  configureDriveDownloadLinks(opts.publicBaseUrl);
   const issuer = new URL(base.origin + base.pathname.replace(/\/$/, ""));
   const resourceUrl = new URL("mcp", base);
   const googleCallback = new URL("oauth/google/callback", base).href;
@@ -212,6 +216,34 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
       await transport.handleRequest(req, res, req.body);
     } catch {
       if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal server error" }, id: null });
+    }
+  });
+
+  // Possession of this capability authorizes one streamed file read; never log its URL or token.
+  app.all(driveDownloadPath, async (req: Request, res: Response) => {
+    if (req.method !== "GET") return void res.status(405).set("Allow", "GET").type("text/plain").send("Use GET.");
+    try {
+      const transfer = await takeDriveDownloadLink(String(req.params.token ?? ""));
+      if (!transfer) return void res.status(410).type("text/plain").send("This download link expired or was already used.");
+      const fallbackName = Array.from(transfer.filename, (char) => {
+        const code = char.charCodeAt(0);
+        return code < 0x20 || code > 0x7e || char === '"' ? "_" : char;
+      }).join("");
+      const encodedName = encodeURIComponent(transfer.filename).replace(/[!'()*]/g, (char) => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+      res.status(200);
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Content-Type", transfer.mimeType);
+      res.setHeader("Content-Disposition", "attachment; filename=\"" + fallbackName + "\"; filename*=UTF-8''" + encodedName);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      try {
+        await pipeline(transfer.body, res);
+      } catch {
+        if (!res.headersSent) res.status(502).type("text/plain").send("Drive download failed.");
+        else res.destroy();
+      }
+    } catch {
+      if (!res.headersSent) res.status(502).type("text/plain").send("Drive download failed.");
+      else res.destroy();
     }
   });
 
