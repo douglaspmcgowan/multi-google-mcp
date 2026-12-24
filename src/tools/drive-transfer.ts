@@ -76,8 +76,12 @@ function safeZipPath(name: string): string[] {
   return parts;
 }
 
+const CP437_HIGH = Array.from("ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ");
+
 function readZipName(buffer: Buffer, utf8: boolean): string {
-  if (!utf8) return buffer.toString("latin1");
+  if (!utf8) {
+    return Array.from(buffer, (byte) => byte < 0x80 ? String.fromCharCode(byte) : CP437_HIGH[byte - 0x80]).join("");
+  }
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(buffer);
   } catch {
