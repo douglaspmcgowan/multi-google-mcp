@@ -391,7 +391,7 @@ export function createDriveTransferTool(
           },
           data: { name: args.name, ...(args.parent_id ? { parents: [args.parent_id] } : {}) },
         });
-        const sessionUri = String(response.headers.location ?? response.headers.Location ?? "");
+        const sessionUri = String(response.headers.get("location") ?? "");
         let sessionUrl: URL;
         try {
           sessionUrl = new URL(sessionUri);
