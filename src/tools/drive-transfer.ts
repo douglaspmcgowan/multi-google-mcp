@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { open, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { createInflateRaw } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { getAuthenticatedClient } from "../auth.js";
@@ -24,8 +24,10 @@ type ZipEntry = {
   compressedSize: number;
   uncompressedSize: number;
   dataOffset: number;
+  crc32: number;
 };
 
+export const DRIVE_UNZIP_MAX_ARCHIVE_BYTES = 5 * 1024 ** 3;
 export const DRIVE_UNZIP_MAX_ENTRIES = 10_000;
 export const DRIVE_UNZIP_MAX_UNPACKED_BYTES = 20 * 1024 ** 3;
 const DOWNLOAD_LINK_MAX_TTL_MINUTES = 30;
@@ -49,6 +51,16 @@ function accountDescription(): string {
 function text(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
 }
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let value = 0; value < table.length; value++) {
+    let crc = value;
+    for (let bit = 0; bit < 8; bit++) crc = (crc & 1) ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    table[value] = crc >>> 0;
+  }
+  return table;
+})();
 
 function safeZipPath(name: string): string[] {
   if (!name || name.includes("\0") || name.includes("\\") || name.startsWith("/") || /^[a-zA-Z]:/.test(name)) {
@@ -224,7 +236,7 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
       }
       const localName = await readAt(handle, localNameLength, localOffset + 30);
       if (!localName.equals(variable.subarray(0, nameLength))) throw new Error("ZIP local and central entry names differ.");
-      entries.push({ name, parts, directory: isDirectory, flags, method, compressedSize, uncompressedSize, dataOffset });
+      entries.push({ name, parts, directory: isDirectory, flags, method, compressedSize, uncompressedSize, dataOffset, crc32: header.readUInt32LE(16) });
       position += 46 + nameLength + extraLength + commentLength;
       if (position > cdEnd) throw new Error("Invalid ZIP central directory length.");
     }
@@ -233,6 +245,25 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
   } finally {
     await handle.close();
   }
+}
+
+const DRIVE_MIME_BY_EXTENSION: Record<string, string> = {
+  ".gif": "image/gif",
+  ".heic": "image/heic",
+  ".jpeg": "image/jpeg",
+  ".jpg": "image/jpeg",
+  ".json": "application/json",
+  ".mov": "video/quicktime",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".txt": "text/plain",
+  ".webp": "image/webp",
+};
+
+function mimeTypeForName(name: string): string {
+  return DRIVE_MIME_BY_EXTENSION[path.posix.extname(name).toLowerCase()] || "application/octet-stream";
 }
 
 function zipEntryStream(filePath: string, entry: ZipEntry): Readable {
@@ -248,15 +279,18 @@ function boundedEntryStream(filePath: string, entry: ZipEntry): Readable {
   const source = zipEntryStream(filePath, entry);
   return Readable.from((async function* () {
     let seen = 0;
+    let crc = 0xffffffff;
     for await (const chunk of source) {
       const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       seen += data.length;
       if (seen > entry.uncompressedSize || seen > DRIVE_UNZIP_MAX_UNPACKED_BYTES) {
         throw new Error("ZIP entry exceeded its declared unpacked size.");
       }
+      for (const byte of data) crc = (crc >>> 8) ^ CRC32_TABLE[(crc ^ byte) & 0xff];
       yield data;
     }
     if (seen !== entry.uncompressedSize) throw new Error("ZIP entry did not match its declared unpacked size.");
+    if (((crc ^ 0xffffffff) >>> 0) !== entry.crc32) throw new Error(`ZIP entry checksum did not match: ${entry.name}`);
   })());
 }
 
@@ -412,10 +446,15 @@ export function createDriveTransferTool(
         if (!args.file_id) throw new Error("file_id is required for unzip.");
         const response = await drive.files.get({
           fileId: args.file_id,
-          fields: "name,mimeType",
+          fields: "name,mimeType,size",
           supportsAllDrives: true,
         } as never);
         const source = response.data as drive_v3.Schema$File;
+        if (source.size == null) throw new Error("ZIP extraction requires a binary Drive file.");
+        const archiveSize = Number(source.size);
+        if (!Number.isSafeInteger(archiveSize) || archiveSize < 0 || archiveSize > DRIVE_UNZIP_MAX_ARCHIVE_BYTES) {
+          throw new Error(`ZIP archive exceeds the ${DRIVE_UNZIP_MAX_ARCHIVE_BYTES}-byte compressed size limit.`);
+        }
         const tempDir = await mkdtemp(path.join(os.tmpdir(), "multi-google-drive-"));
         const archivePath = path.join(tempDir, "archive.zip");
         try {
@@ -423,7 +462,20 @@ export function createDriveTransferTool(
             { fileId: args.file_id, alt: "media", supportsAllDrives: true } as never,
             { responseType: "stream" } as never
           );
-          await pipeline(archive.data as unknown as Readable, fs.createWriteStream(archivePath));
+          let archiveBytes = 0;
+          const archiveLimit = new Transform({
+            transform(chunk: Buffer | string, encoding, callback) {
+              const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding as BufferEncoding);
+              archiveBytes += data.length;
+              if (archiveBytes > DRIVE_UNZIP_MAX_ARCHIVE_BYTES) callback(new Error("ZIP archive exceeded the compressed size limit."));
+              else callback(null, data);
+            },
+            flush(callback) {
+              if (archiveBytes !== archiveSize) callback(new Error("Drive ZIP size did not match its metadata."));
+              else callback();
+            },
+          });
+          await pipeline(archive.data as unknown as Readable, archiveLimit, fs.createWriteStream(archivePath));
           const entries = await inspectZip(archivePath);
           const archiveName = path.posix.basename((source.name || "archive.zip").replace(/\\/g, "/"));
           const folderName = archiveName.replace(/\.zip$/i, "").replace(/[\\/\r\n]/g, "_") || "Archive";
@@ -469,10 +521,12 @@ export function createDriveTransferTool(
               continue;
             }
             const parentId = await ensureDirectory(entry.parts.slice(0, -1));
+            const name = entry.parts[entry.parts.length - 1];
+            const mimeType = mimeTypeForName(name);
             const body = boundedEntryStream(archivePath, entry);
             const created = await drive.files.create({
-              requestBody: { name: entry.parts[entry.parts.length - 1], parents: [parentId] },
-              media: { mimeType: "application/octet-stream", body },
+              requestBody: { name, parents: [parentId], mimeType },
+              media: { mimeType, body },
               fields: "id,name",
               supportsAllDrives: true,
             } as never);
@@ -484,7 +538,7 @@ export function createDriveTransferTool(
             folder_name: folderName,
             file_count: fileCount,
             directory_count: directoryCount,
-            limits: { entries: DRIVE_UNZIP_MAX_ENTRIES, unpacked_bytes: DRIVE_UNZIP_MAX_UNPACKED_BYTES },
+            limits: { archive_bytes: DRIVE_UNZIP_MAX_ARCHIVE_BYTES, entries: DRIVE_UNZIP_MAX_ENTRIES, unpacked_bytes: DRIVE_UNZIP_MAX_UNPACKED_BYTES },
           });
         } finally {
           await rm(tempDir, { recursive: true, force: true });
