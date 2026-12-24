@@ -340,15 +340,21 @@ export class DriveDownloadLinks {
     this.links.delete(token);
     if (item.expiresAt <= this.now()) return undefined;
     const drive = await this.getClient(item.account);
+    const metadata = await drive.files.get({
+      fileId: item.fileId,
+      fields: "name,mimeType,size",
+      supportsAllDrives: true,
+    } as never);
+    if ((metadata.data as drive_v3.Schema$File).size == null) throw new Error("Drive file is no longer a binary file.");
     const response = await drive.files.get(
       { fileId: item.fileId, alt: "media", supportsAllDrives: true } as never,
       { responseType: "stream" } as never
     );
+    const current = metadata.data as drive_v3.Schema$File;
     return {
       body: response.data as unknown as Readable,
-      filename: item.filename,
-      mimeType: item.mimeType,
-      size: item.size,
+      filename: current.name || item.filename,
+      mimeType: current.mimeType || item.mimeType,
     };
   }
 }
