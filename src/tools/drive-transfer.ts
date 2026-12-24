@@ -313,8 +313,8 @@ export class DriveDownloadLinks {
 
 let activeDownloadLinks: DriveDownloadLinks | undefined;
 
-export function configureDriveDownloadLinks(publicBaseUrl: string): DriveDownloadLinks {
-  activeDownloadLinks = new DriveDownloadLinks(publicBaseUrl);
+export function configureDriveDownloadLinks(publicBaseUrl: string, getClient: GetDrive = getDrive): DriveDownloadLinks {
+  activeDownloadLinks = new DriveDownloadLinks(publicBaseUrl, getClient);
   return activeDownloadLinks;
 }
 
