@@ -60,6 +60,7 @@ function safeZipPath(name: string): string[] {
   if (!pathName || parts.some((part) => part === "" || part === "." || part === "..")) {
     throw new Error(`unsafe ZIP entry: ${name}`);
   }
+  if (parts.length > 100) throw new Error("ZIP path depth exceeds the 100-folder limit.");
   return parts;
 }
 
@@ -175,6 +176,7 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
     if (!Number.isSafeInteger(cdEnd) || cdEnd > size || cdOffset > size) throw new Error("Invalid ZIP central directory.");
 
     const entries: ZipEntry[] = [];
+    const folderPaths = new Set<string>();
     let totalUnpacked = 0;
     let position = cdOffset;
     for (let i = 0; i < count; i++) {
@@ -191,6 +193,9 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
       const name = readZipName(variable.subarray(0, nameLength), (flags & 0x800) !== 0);
       const parts = safeZipPath(name);
       const isDirectory = name.endsWith("/");
+      const folderDepth = isDirectory ? parts.length : parts.length - 1;
+      for (let depth = 1; depth <= folderDepth; depth++) folderPaths.add(parts.slice(0, depth).join("/"));
+      if (folderPaths.size > DRIVE_UNZIP_MAX_ENTRIES) throw new Error(`ZIP folder count exceeds the ${DRIVE_UNZIP_MAX_ENTRIES} folder limit.`);
       const extra = variable.subarray(nameLength, nameLength + extraLength);
       const compressedField = header.readUInt32LE(20);
       const uncompressedField = header.readUInt32LE(24);
