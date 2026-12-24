@@ -189,6 +189,7 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
 
     const entries: ZipEntry[] = [];
     const folderPaths = new Set<string>();
+    const pathKinds = new Map<string, "file" | "directory">();
     let totalUnpacked = 0;
     let position = cdOffset;
     for (let i = 0; i < count; i++) {
@@ -206,8 +207,19 @@ async function inspectZip(filePath: string): Promise<ZipEntry[]> {
       const parts = safeZipPath(name);
       const isDirectory = name.endsWith("/");
       const folderDepth = isDirectory ? parts.length : parts.length - 1;
-      for (let depth = 1; depth <= folderDepth; depth++) folderPaths.add(parts.slice(0, depth).join("/"));
+      for (let depth = 1; depth <= folderDepth; depth++) {
+        const folderPath = parts.slice(0, depth).join("/");
+        if (pathKinds.get(folderPath) === "file") throw new Error("ZIP file and folder paths conflict.");
+        folderPaths.add(folderPath);
+        pathKinds.set(folderPath, "directory");
+      }
       if (folderPaths.size > DRIVE_UNZIP_MAX_ENTRIES) throw new Error(`ZIP folder count exceeds the ${DRIVE_UNZIP_MAX_ENTRIES} folder limit.`);
+      if (!isDirectory) {
+        const filePath = parts.join("/");
+        if (pathKinds.get(filePath) === "directory") throw new Error("ZIP file and folder paths conflict.");
+        if (pathKinds.get(filePath) === "file") throw new Error("ZIP contains a duplicate file path.");
+        pathKinds.set(filePath, "file");
+      }
       const extra = variable.subarray(nameLength, nameLength + extraLength);
       const compressedField = header.readUInt32LE(20);
       const uncompressedField = header.readUInt32LE(24);
