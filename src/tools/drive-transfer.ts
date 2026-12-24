@@ -294,6 +294,14 @@ function boundedEntryStream(filePath: string, entry: ZipEntry): Readable {
   })());
 }
 
+async function validateZipPayload(filePath: string, entries: ZipEntry[]): Promise<void> {
+  for (const entry of entries) {
+    for await (const _chunk of boundedEntryStream(filePath, entry)) {
+      // Drain each bounded stream so sizes, deflate data, and CRC are verified before Drive writes.
+    }
+  }
+}
+
 export class DriveDownloadLinks {
   private readonly links = new Map<string, {
     account: string;
@@ -477,6 +485,7 @@ export function createDriveTransferTool(
           });
           await pipeline(archive.data as unknown as Readable, archiveLimit, fs.createWriteStream(archivePath));
           const entries = await inspectZip(archivePath);
+          await validateZipPayload(archivePath, entries);
           const archiveName = path.posix.basename((source.name || "archive.zip").replace(/\\/g, "/"));
           const folderName = archiveName.replace(/\.zip$/i, "").replace(/[\\/\r\n]/g, "_") || "Archive";
           const rootResponse = await drive.files.create({
