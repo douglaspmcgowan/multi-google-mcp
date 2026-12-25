@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { getConfigPath } from "./config.js";
-import { EncryptedStore, DEFAULT_STORE_FILE, STORE_KEY_ENV } from "./http/store.js";
+import { EncryptedStore, DEFAULT_STORE_FILE, STORE_KEY_ENV, storeKeyFile } from "./http/store.js";
 import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
 
 /**
@@ -62,7 +62,12 @@ export function migrateConfig(configFile: string, store: EncryptedStore): string
   return names;
 }
 
-function keygen(force: boolean): void {
+export function keygen(force: boolean, storeFile: string = process.env.MULTI_GOOGLE_STORE || DEFAULT_STORE_FILE): void {
+  // The connector prefers the key file, so a new variable beside it would be ignored and confuse the CLI.
+  if (fs.existsSync(storeKeyFile(storeFile))) {
+    console.log(`The store key is in ${storeKeyFile(storeFile)}. To replace it, first undo the move (deploy/README.md, Store key: Move-StoreKey.ps1 -Undo -Execute).`);
+    return;
+  }
   const key = crypto.randomBytes(32).toString("base64");
   if (process.platform !== "win32") {
     console.log(

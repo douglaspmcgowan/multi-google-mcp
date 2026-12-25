@@ -3,7 +3,8 @@
 .SYNOPSIS
   Installs the multi-google remote connector on this Windows host (SYSTEMATICCHAOS). Idempotent; supports -WhatIf.
 .DESCRIPTION
-  1. Checks node, npm, tailscale, and that MULTI_GOOGLE_STORE_KEY exists in the User environment (by name only; the value is never read).
+  1. Checks node, npm, tailscale, and that the store key exists: store.key.dpapi beside the store, or MULTI_GOOGLE_STORE_KEY in the
+     User environment (presence only; the value is never read).
   2. npm ci + npm run build.
   3. Sets User env MULTI_GOOGLE_PUBLIC_BASE_URL (this node's Funnel URL), MULTI_GOOGLE_PORT, and MULTI_GOOGLE_SIGNIN_CLIENT_ID
      (the public id of the Google Web application client "Multi-Email Claude Connection"; it has no secret). No generic variable
@@ -27,6 +28,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'FunnelMount.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StoreKey.psm1') -Force
 
 # Without -SignInClientId, keep a sign-in client id already in the User environment instead of the default.
 $existingSignInClientId = [Environment]::GetEnvironmentVariable('MULTI_GOOGLE_SIGNIN_CLIENT_ID', 'User')
@@ -38,8 +40,8 @@ foreach ($cmd in 'node', 'npm', 'tailscale') {
   if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd is not on PATH." }
 }
 $userEnvNames = (Get-Item 'HKCU:\Environment').GetValueNames()
-if ($userEnvNames -notcontains 'MULTI_GOOGLE_STORE_KEY') {
-  throw "MULTI_GOOGLE_STORE_KEY is not in the User environment. Run 'npm run store:keygen' then 'npm run store:migrate' in $RepoPath first."
+if ($userEnvNames -notcontains 'MULTI_GOOGLE_STORE_KEY' -and -not (Test-Path -LiteralPath (Get-StoreKeyPath) -PathType Leaf)) {
+  throw "No store key: neither $(Get-StoreKeyPath) nor MULTI_GOOGLE_STORE_KEY in the User environment. Run 'npm run store:keygen' then 'npm run store:migrate' in $RepoPath first."
 }
 if ($userEnvNames -notcontains 'ALLOWED_EMAILS') {
   Write-Warning "ALLOWED_EMAILS is not set in the User environment: the connector will refuse every sign-in until it is (see deploy/README.md)."
