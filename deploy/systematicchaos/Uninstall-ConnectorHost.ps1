@@ -3,7 +3,7 @@
 .SYNOPSIS
   Stops and removes the multi-google connector host: the Scheduled Task and this connector's Funnel mount
   (https:443 "/" only while it proxies to the connector's port; other serve/funnel config is untouched).
-  Leaves the encrypted store, MULTI_GOOGLE_STORE_KEY and config.json in place. Supports -WhatIf.
+  Leaves the encrypted store, the store key (file or MULTI_GOOGLE_STORE_KEY) and config.json in place. Supports -WhatIf.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(

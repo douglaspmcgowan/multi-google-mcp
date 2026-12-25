@@ -2,17 +2,38 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { Config } from "../config.js";
 
 /**
  * AES-256-GCM encrypted state file for HTTP (connector) mode. Holds the Google
  * OAuth client and account tokens, plus the connector's own OAuth state
- * (registered clients, code and token hashes). The key comes from
- * MULTI_GOOGLE_STORE_KEY (32 bytes, base64). Nothing here logs a value.
+ * (registered clients, code and token hashes). The key (32 bytes, base64) comes
+ * from MULTI_GOOGLE_STORE_KEY, else on Windows from the protected file beside the
+ * store (deploy/systematicchaos/StoreKey.psm1). Nothing here logs a value.
  */
 
 export const STORE_KEY_ENV = "MULTI_GOOGLE_STORE_KEY";
 export const DEFAULT_STORE_FILE = path.join(os.homedir(), ".config", "multi-google-mcp", "store.enc");
+
+/** The DPAPI-protected key file beside `storeFile`; the name matches StoreKey.psm1. */
+export function storeKeyFile(storeFile: string): string {
+  return path.join(path.dirname(storeFile), "store.key.dpapi");
+}
+
+/** Has pwsh decrypt the key file (Node cannot call DPAPI); the key returns over a pipe. Undefined without a file. */
+export function readProtectedKey(keyFile: string): string | undefined {
+  if (process.platform !== "win32" || !fs.existsSync(keyFile)) return undefined;
+  const module = fileURLToPath(new URL("../../deploy/systematicchaos/StoreKey.psm1", import.meta.url));
+  const r = spawnSync(
+    "pwsh",
+    ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; Import-Module $env:MG_KEY_MODULE; [Console]::Out.Write((Read-StoreKeyFile $env:MG_KEY_FILE))"],
+    { env: { ...process.env, MG_KEY_MODULE: module, MG_KEY_FILE: keyFile }, encoding: "utf8", windowsHide: true }
+  );
+  if (r.status !== 0) throw new Error(`Could not decrypt the store key file ${keyFile}.`);
+  return r.stdout.trim();
+}
 
 export interface StoredClient {
   client_id: string;
@@ -171,8 +192,12 @@ export class EncryptedStore {
     this.reload();
   }
 
-  static open(file: string = DEFAULT_STORE_FILE, env: Record<string, string | undefined> = process.env): EncryptedStore {
-    return new EncryptedStore(file, parseStoreKey(env[STORE_KEY_ENV]));
+  static open(
+    file: string = DEFAULT_STORE_FILE,
+    env: Record<string, string | undefined> = process.env,
+    readKeyFile: (keyFile: string) => string | undefined = readProtectedKey
+  ): EncryptedStore {
+    return new EncryptedStore(file, parseStoreKey(env[STORE_KEY_ENV]?.trim() || readKeyFile(storeKeyFile(file))));
   }
 
   private get lockFile(): string {

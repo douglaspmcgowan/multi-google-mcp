@@ -16,6 +16,7 @@ All commands are PowerShell 7.
    ```powershell
    Set-Location -LiteralPath 'C:\Users\dougl\multi-google-mcp'; npm run store:migrate
    ```
+   Then move the key out of the environment: [Store key](#store-key).
 3. **Set `ALLOWED_EMAILS`** (comma list of every Google account allowed to sign in; empty refuses everyone):
    ```powershell
    [Environment]::SetEnvironmentVariable('ALLOWED_EMAILS', 'douglaspmcgowan@gmail.com,dpm5970@berkeley.edu', 'User')
@@ -35,6 +36,25 @@ All commands are PowerShell 7.
    ```
    Approve the client id shown on the "Awaiting approval" page (check its registration time matches your click). Then **reload that same page** (same client, same state): it goes on to Google sign-in. Do not click Connect again, which lands on another pending client. Any Claude account can add the connector; each new Claude client needs approval once. Unapproved registrations expire after 24 h.
 
+## Store key
+
+As a User variable the key is inherited by every program you start. `Move-StoreKey.ps1` puts it in `store.key.dpapi` beside the store: DPAPI `LocalMachine`, access list limited to your account and `SYSTEM`. `Start-Connector.ps1` reads it and gives it to node only; `npm run clients:*` and `store:migrate` read it themselves. With no file (or one that cannot be decrypted), the connector uses the variable as before. Programs running as you, and administrators, can still read the file.
+
+Not user-scope DPAPI or Credential Manager, because the task is S4U: Windows stores no password for it and it has [no access to the network or to encrypted files](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type). `LocalMachine` data can be [unprotected by any process on the computer](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.dataprotectionscope), hence the access list. The file does not decrypt on another machine or a reinstalled Windows.
+
+Run these as the account that runs the task, with this version checked out and built:
+
+```powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Users\dougl\multi-google-mcp\deploy\systematicchaos\Move-StoreKey.ps1'
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Users\dougl\multi-google-mcp\deploy\systematicchaos\Move-StoreKey.ps1' -Execute
+```
+
+The first is a preview. Then sign out or reboot, so no running program still holds the variable; `connector.log` should say `store key from the protected file`. Undo (puts the variable back and deletes the file; without `-Execute`, a preview):
+
+```powershell
+& 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Users\dougl\multi-google-mcp\deploy\systematicchaos\Move-StoreKey.ps1' -Undo -Execute
+```
+
 ## Clients
 
 | Command | Effect |
@@ -49,7 +69,7 @@ All three, and `store:migrate`, are safe while the server runs: each write takes
 
 - Scheduled Task `multi-google-connector`: S4U (runs whether or not you are signed in, no stored password), triggered at logon and every 5 minutes, one instance at a time, restarts every minute on failure. After a reboot the connector is back within 5 minutes with no one signed in. Until 2026-11-25 it was an interactive logon task and stayed down after a reboot until someone signed in.
 - Server: `node dist/index.js --http` on `127.0.0.1:47887` only. `Start-Connector.ps1` turns the Funnel mount (`https:443 /`) on only once node itself owns that socket and off whenever node exits, so nothing else on the port is ever published. Install and uninstall touch only that mount, and only while it points at the connector's port.
-- State: `%USERPROFILE%\.config\multi-google-mcp\store.enc` (AES-256-GCM; key `MULTI_GOOGLE_STORE_KEY`). The key sits in your HKCU User environment on the same machine as the store, so encryption protects a leaked copy of the file (backups, sync, a copied folder), **not** a compromise of your logged-in account.
+- State: `%USERPROFILE%\.config\multi-google-mcp\store.enc` (AES-256-GCM; key: see [Store key](#store-key)). The key is on the same machine as the store, so encryption protects a leaked copy of the store (backups, sync, a copied folder), **not** a compromise of your logged-in account.
 - Sign-in: Google's OpenID Connect implicit flow (`response_type=id_token`, `response_mode=form_post`, `scope=openid email`; [Google OIDC doc](https://developers.google.com/identity/openid-connect/openid-connect)). The ID token is verified against the sign-in client id, its `nonce` must match the one stored for the request, and `email_verified` must be true. `/authorize` sets an HttpOnly, Secure, SameSite=None cookie so Google's cross-site form_post carries it; the cookie binding must match, and the state and nonce are single-use, so a sign-in link sent from someone else's session cannot complete in your browser. The callback's POST-only shape (GET returns 405) is not what stops it. Clients need host approval (step 7).
 - Rate limits: key on the client IP. Funnel sets `X-Forwarded-For` to the public client IP ([tailscale `serve.go` `addProxyForwardedHeaders`](https://github.com/tailscale/tailscale/blob/62d055f4c38b610d63a8cee7fa4a7e65b01564eb/ipn/ipnlocal/serve.go#L1155-L1163)); Express trusts that header only from loopback.
 - Audit: `%USERPROFILE%\.config\multi-google-mcp\audit.log`, one JSON line per tool call (time, tool, account, ok).
@@ -59,7 +79,7 @@ All three, and `store:migrate`, are safe while the server runs: each write takes
 
 | Variable | Meaning |
 |---|---|
-| `MULTI_GOOGLE_STORE_KEY` | 32-byte base64 key; HTTP mode refuses to start without it |
+| `MULTI_GOOGLE_STORE_KEY` | 32-byte base64 key, only until [moved to the key file](#store-key); HTTP mode refuses to start without the variable or the file |
 | `MULTI_GOOGLE_PUBLIC_BASE_URL` | Funnel origin, set by the installer |
 | `MULTI_GOOGLE_SIGNIN_CLIENT_ID` | public id of the Web sign-in client, set by the installer; HTTP mode refuses to start without it |
 | `ALLOWED_EMAILS` | comma list of Google accounts allowed to sign in; removing one ends its grants on the next call or refresh |

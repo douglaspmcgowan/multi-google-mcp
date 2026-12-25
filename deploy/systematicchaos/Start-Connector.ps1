@@ -8,12 +8,19 @@
   2. Starts node; once node itself owns the listening socket on 127.0.0.1:<port>, publishes it with Funnel.
   3. When node exits (any code), removes the mount again, then exits with node's code so the task's
      restart-on-failure applies. No other process can be served unauthenticated in the restart window.
+  The store key: read from store.key.dpapi beside the store (see Move-StoreKey.ps1) and given to the node
+  child only. Without that file, or if it cannot be decrypted, node inherits MULTI_GOOGLE_STORE_KEY as before.
   Port comes from MULTI_GOOGLE_PORT (default 47887); generic PORT is ignored.
   Logs: %USERPROFILE%\.config\multi-google-mcp\connector.log (startup lines only; the server logs no secrets).
 #>
-param([string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path)
+param(
+  [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+  # Windows-only key calls (Get-StoreKeyOps); tests replace them.
+  [hashtable]$StoreKeyOps
+)
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'FunnelMount.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'StoreKey.psm1') -Force
 $logDir = Join-Path $env:USERPROFILE '.config\multi-google-mcp'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir 'connector.log'
@@ -27,9 +34,19 @@ if (Disable-ConnectorFunnel $port) { Write-Log 'removed a stale funnel mount bef
 
 Set-Location -LiteralPath $RepoPath
 $node = (Get-Command node).Source
+$fileKey = $null
+try { $fileKey = Read-StoreKeyFile (Get-StoreKeyPath) $StoreKeyOps }
+catch { Write-Log "store key file unreadable, falling back to the environment variable: $($_.Exception.Message)" }
+if ($fileKey) {
+  $env:MULTI_GOOGLE_STORE_KEY = $fileKey
+  Write-Log 'store key from the protected file'
+}
 $proc = Start-Process -FilePath $node -ArgumentList @((Join-Path $RepoPath 'dist\index.js'), '--http') `
   -WorkingDirectory $RepoPath -NoNewWindow -PassThru `
   -RedirectStandardError (Join-Path $logDir 'connector.stderr.log') -RedirectStandardOutput (Join-Path $logDir 'connector.stdout.log')
+# node has its copy; nothing this wrapper starts later (tailscale) needs one.
+$env:MULTI_GOOGLE_STORE_KEY = $null
+$fileKey = $null
 $null = $proc.Handle # cache the handle so ExitCode is readable after exit
 
 $funnelOn = $false
