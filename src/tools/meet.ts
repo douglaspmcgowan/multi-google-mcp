@@ -124,6 +124,7 @@ function meetRecordTools(
   ): ToolDef => ({
     name,
     readOnly: true,
+    access: "read",
     description: `${description} ${NOTE}${acc}`,
     inputSchema: { type: "object" as const, properties: { account, ...extra, ...paging }, required: ["account", ...required] },
     handler: async (a: any) => {
@@ -140,6 +141,7 @@ function meetRecordTools(
     {
       name: "meet_list_conference_records",
       readOnly: true,
+      access: "read",
       description: `List Google Meet conference records (past and current meetings), newest first. Optional filter on space.meeting_code, space.name, start_time, end_time, e.g. start_time>="2026-01-01T00:00:00Z". ${NOTE}${acc}`,
       inputSchema: {
         type: "object" as const,
@@ -156,6 +158,7 @@ function meetRecordTools(
     {
       name: "meet_get_conference_record",
       readOnly: true,
+      access: "read",
       description: `Get one conference record: start and end time and its space. ${NOTE}${acc}`,
       inputSchema: { type: "object" as const, properties: { account, conference_record: conference }, required: ["account", "conference_record"] },
       handler: async (a: any) => {
@@ -209,6 +212,7 @@ function meetRecordTools(
     {
       name: "meet_list_transcript_entries",
       readOnly: true,
+      access: "read",
       description: `Read the full text of a transcript as speaker-attributed entries (participant, time, language, text), in time order. all_pages fetches every page (up to 50 pages of 100). Entries can differ slightly from the transcript Doc. ${NOTE}${acc}`,
       inputSchema: {
         type: "object" as const,
@@ -272,6 +276,7 @@ export function createMeetTools(
     {
       name: "meet_create_space",
       readOnly: false,
+      access: "write",
       description: `Create a standalone Google Meet meeting space and return its meeting URI and code. To attach a Meet link to a calendar event instead, use calendar_create_event with add_meet. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -292,6 +297,7 @@ export function createMeetTools(
     {
       name: "meet_get_space",
       readOnly: true,
+      access: "read",
       description: `Get a Meet space this app created: meeting URI, code, access settings and whether a conference is active. ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account, space }, required: ["account", "space"] },
       handler: async (args: { account: string; space: string }) => {
@@ -306,6 +312,7 @@ export function createMeetTools(
     {
       name: "meet_update_space",
       readOnly: false,
+      access: "send_share_delete",
       description: `Change the access settings of a Meet space this app created. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -327,6 +334,7 @@ export function createMeetTools(
     {
       name: "meet_end_active_conference",
       readOnly: false,
+      access: "send_share_delete",
       description: `End the meeting currently in progress in a Meet space this app created, removing every participant. The space and its link stay valid. ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account, space }, required: ["account", "space"] },
       handler: async (args: { account: string; space: string }) => {

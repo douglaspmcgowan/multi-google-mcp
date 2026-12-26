@@ -282,6 +282,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_freebusy",
     readOnly: true,
+    access: "read",
     description: `Find shared free time across accounts. Returns each account's busy intervals and the merged free windows (free on every listed account) of at least min_minutes. One account failing is reported in its own entry. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -309,6 +310,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_list_events",
     readOnly: true,
+    access: "read",
     description: `List upcoming events from a Google Calendar account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -359,6 +361,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_create_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Create a calendar event in a specific Google account. start/end accept ISO 8601 date-times, or YYYY-MM-DD for an all-day event (end date is exclusive). Optional: recurrence (RRULE), reminders, color, visibility, and add_meet to attach a Google Meet link. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -401,6 +404,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_update_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Update an existing calendar event. Only the fields you pass change; attendees, when given, replaces the whole attendee list. start/end accept ISO 8601 date-times or YYYY-MM-DD for all-day. Also supports recurrence, reminders, color, visibility, and add_meet. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -435,6 +439,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_rsvp",
     readOnly: false,
+    access: "send_share_delete",
     description: `Respond to a calendar invite as this account (accepted, declined or tentative). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -468,6 +473,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_delete_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Delete a calendar event. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -490,6 +496,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_list_calendars",
     readOnly: true,
+    access: "read",
     description: `List all calendars in a Google account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -562,6 +569,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_get_event",
       readOnly: true,
+      access: "read",
       description: `Get one event in full: attendees with response status, Meet link, recurrence, reminders. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account, event_id: eventId, calendar_id: calendarId }, required: ["account", "event_id"] },
       handler: async (args: { account: string; event_id: string; calendar_id?: string }) =>
@@ -574,6 +582,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_search_events",
       readOnly: true,
+      access: "read",
       description: `Search events by free text (summary, description, location, attendees) within an optional time window, on one calendar or on every calendar in the account. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -615,6 +624,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_instances",
       readOnly: true,
+      access: "read",
       description: `List the individual occurrences of a recurring event. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -644,6 +654,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_quick_add",
       readOnly: false,
+      access: "send_share_delete",
       description: `Create an event from a natural-language sentence such as 'Lunch with Sam Friday 12pm'. Google parses the text. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -665,6 +676,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_move_event",
       readOnly: false,
+      access: "send_share_delete",
       description: `Move an event to another calendar in the same account, changing its organizer calendar. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -692,6 +704,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_create_calendar",
       readOnly: false,
+      access: "write",
       description: `Create a new secondary calendar. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -716,6 +729,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_update_calendar",
       readOnly: false,
+      access: "write",
       description: `Change a calendar's title, description, location or time zone. Only the fields you pass change. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -745,6 +759,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_delete_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `DESTRUCTIVE: permanently delete a secondary calendar and every event on it. This cannot be undone. The primary calendar cannot be deleted. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -763,6 +778,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_acl",
       readOnly: true,
+      access: "read",
       description: `List who a calendar is shared with and their roles. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account, calendar_id: calendarId }, required: ["account"] },
       handler: async (args: { account: string; calendar_id?: string }) =>
@@ -775,6 +791,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_share_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `Share a calendar by granting a role to a user, group, domain, or everyone (scope_type 'default', which makes it public). Roles: freeBusyReader, reader, writer, owner. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -807,6 +824,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_unshare_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `Remove a sharing rule from a calendar. Get rule_id from calendar_list_acl (e.g. 'user:sam@example.com'). ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -823,6 +841,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_colors",
       readOnly: true,
+      access: "read",
       description: `List the calendar and event color ids and their hex values. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>
@@ -835,6 +854,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_get_settings",
       readOnly: true,
+      access: "read",
       description: `Get the account's Calendar settings (time zone, week start, default event length and similar). ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>

@@ -257,6 +257,21 @@ You probably closed the browser tab too early, or denied permissions. Re-run `np
 
 ---
 
+## Compact and full tool sets
+
+`MULTI_GOOGLE_TOOLSET` picks what a chat loads: `compact` (the remote connector's default) or `full` (the local stdio default). To switch back, set it to `full`.
+
+Compact offers four tools over the same operations:
+
+| Tool | Runs |
+|---|---|
+| `google_find` | search by words or service; name one operation to get its input schema; lists accounts |
+| `google_read` | read-only operations |
+| `google_write` | creates or changes only you see, or that can be undone |
+| `google_send_share_delete` | anything that reaches other people, changes access, forwards mail, transfers ownership or deletes (and whatever is unclear) |
+
+Call shape: `{"operation": "gmail_search", "arguments": {"account": "work", "query": "from:sam"}}`. An operation called through the wrong tool is refused, naming the right one; wrong arguments return its schema. Each new operation needs `access` beside `readOnly`.
+
 ## How It Works
 
 The server runs locally on your machine. It stores OAuth tokens in `~/.config/multi-google-mcp/config.json` with file permissions set to 0600 (only you can read it). Tokens are refreshed automatically when they expire.

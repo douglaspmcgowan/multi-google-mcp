@@ -1,3 +1,7 @@
+# Tools
+
+The connector offers `google_find`, `google_read`, `google_write` and `google_send_share_delete`; search with `google_find` to get an operation's name and schema, then run it with the tool it names. `drive_transfer` runs through `google_send_share_delete`.
+
 # Large Drive transfers
 
 Use the single `drive_transfer` tool for remote sessions that need large files or ZIP extraction.

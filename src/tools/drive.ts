@@ -5,7 +5,7 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { assertInlineSize, decodeInlineFile, inlineFile } from "./types.js";
+import { assertInlineSize, decodeInlineFile, inlineFile, type ToolDef } from "./types.js";
 
 type DriveClient = drive_v3.Drive;
 
@@ -89,7 +89,7 @@ function asText(value: unknown) {
 export function createDriveTools(
   getClient: (account: string) => DriveClient | Promise<DriveClient> = getDrive,
   getAccounts: () => string[] = getAccountNames
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const fileId = { type: "string" as const, description: "Drive file ID" };
 
@@ -98,6 +98,7 @@ export function createDriveTools(
       name: "drive_search",
 
       readOnly: true,
+      access: "read",
       description: `Search files in a specific Google Drive account. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -124,6 +125,7 @@ export function createDriveTools(
       name: "drive_list_recent",
 
       readOnly: true,
+      access: "read",
       description:
         "List files in a Drive folder changed since a date, newest first: id, name, mimeType, " +
         "modifiedTime, lastModifyingUser, webViewLink and path (the subfolder chain below the " +
@@ -223,6 +225,7 @@ export function createDriveTools(
       name: "drive_get_metadata",
 
       readOnly: true,
+      access: "read",
       description: `Get metadata for a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -239,6 +242,7 @@ export function createDriveTools(
       name: "drive_get_permissions",
 
       readOnly: true,
+      access: "read",
       description: `List permissions for a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -255,6 +259,7 @@ export function createDriveTools(
       name: "drive_download",
 
       readOnly: false,
+      access: "write",
       description:
         "Download a binary Drive file: to disk with destination_path (local server), or inline in the " +
         `result without it (up to 10 MB). Google-native files need drive_export. ${accountDescription(getAccounts)}`,
@@ -290,6 +295,7 @@ export function createDriveTools(
       name: "drive_export",
 
       readOnly: false,
+      access: "write",
       description:
         "Export a Google-native file (Doc, Sheet, Slides) in another format, for example " +
         "text/html, application/pdf, or text/plain: to disk with destination_path (local server), or inline " +
@@ -334,6 +340,7 @@ export function createDriveTools(
       name: "drive_share",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Share a Drive file or folder with one user (email) or many (emails) in one call, all " +
         "with the same role. Each address is shared independently: with emails the result lists " +
@@ -405,6 +412,7 @@ export function createDriveTools(
       name: "drive_unshare",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Remove one permission from a Drive file. Get the permission id from drive_get_permissions. " +
         `${accountDescription(getAccounts)}`,
@@ -427,6 +435,7 @@ export function createDriveTools(
       name: "drive_create",
 
       readOnly: false,
+      access: "write",
       description:
         "Create a Drive file or folder. `mime_type` accepts the shorthands doc, sheet, slides and " +
         "folder, or any explicit mime type. Pass `html` to get a formatted Google Doc — headings, " +
@@ -503,6 +512,7 @@ export function createDriveTools(
       name: "drive_update_content",
 
       readOnly: false,
+      access: "write",
       description:
         "Replace the contents of an existing Drive file. Pass `html` to rewrite a Google Doc with " +
         "formatting intact. This overwrites the whole file; read it first if you mean to edit it. " +
@@ -543,6 +553,7 @@ export function createDriveTools(
       name: "drive_upload",
 
       readOnly: false,
+      access: "write",
       description:
         "Upload a file to Drive: from source_path (local server) or inline as content_base64 with name. " +
         `Set convert to true to turn it into the matching Google-native type. ${accountDescription(getAccounts)}`,
@@ -612,6 +623,7 @@ export function createDriveTools(
       name: "drive_rename",
 
       readOnly: false,
+      access: "write",
       description: `Rename a Drive file or folder. The file ID and every existing link are unchanged. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -633,6 +645,7 @@ export function createDriveTools(
       name: "drive_move",
 
       readOnly: false,
+      access: "send_share_delete",
       description: `Move a Drive file into another folder. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -661,6 +674,7 @@ export function createDriveTools(
       name: "drive_copy",
 
       readOnly: false,
+      access: "write",
       description: `Copy a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -690,6 +704,7 @@ export function createDriveTools(
       name: "drive_trash",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Move a Drive file to the trash, where it stays recoverable. There is deliberately no " +
         `permanent-delete tool. ${accountDescription(getAccounts)}`,
@@ -713,6 +728,7 @@ export function createDriveTools(
       name: "drive_untrash",
 
       readOnly: false,
+      access: "write",
       description: `Restore a Drive file from the trash. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -734,6 +750,7 @@ export function createDriveTools(
       name: "drive_list_folder",
 
       readOnly: true,
+      access: "read",
       description:
         "List the direct children of a Drive folder, one page per call: id, name, mimeType, " +
         "modifiedTime, size, starred, owners, webViewLink. Pass the returned nextPageToken back as " +
@@ -783,6 +800,7 @@ export function createDriveTools(
       name: "drive_list_shared_drives",
 
       readOnly: true,
+      access: "read",
       description:
         "List the shared drives (team drives) the account can see: id, name, createdTime, hidden. " +
         "Use a shared drive's id as a folder_id for drive_list_folder or as a parent_id. " +
@@ -813,6 +831,7 @@ export function createDriveTools(
       name: "drive_list_revisions",
 
       readOnly: true,
+      access: "read",
       description:
         "List a file's saved revisions (version history), oldest first: id, modifiedTime, " +
         "lastModifyingUser, size, keepForever, exportLinks. Google-native files (Docs, Sheets, " +
@@ -850,6 +869,7 @@ export function createDriveTools(
       name: "drive_download_revision",
 
       readOnly: false,
+      access: "write",
       description:
         "Download one revision of a binary Drive file (PDF, image, uploaded Office file): to disk with " +
         "destination_path (local server), or inline without it (up to 10 MB). " +
@@ -893,6 +913,7 @@ export function createDriveTools(
       name: "drive_update_permission",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Change an existing permission in place: a new role (reader, commenter, writer, " +
         "fileOrganizer, organizer) and/or an expiration time (ISO 8601; expiry applies to user " +
@@ -939,6 +960,7 @@ export function createDriveTools(
       name: "drive_transfer_ownership",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Hand ownership of a My Drive file to another user. mode=direct sets role owner with " +
         "transferOwnership: it works inside one Google Workspace domain. mode=pending marks the " +
@@ -1003,6 +1025,7 @@ export function createDriveTools(
       name: "drive_set_link_sharing",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Turn link sharing on or off for a file or folder. access=anyone: anyone with the link; " +
         "access=domain (needs domain): anyone in that Workspace domain with the link; access=off " +
@@ -1077,6 +1100,7 @@ export function createDriveTools(
       name: "drive_star",
 
       readOnly: false,
+      access: "write",
       description: `Star or unstar a Drive file or folder (starred=false unstars). ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -1102,6 +1126,7 @@ export function createDriveTools(
       name: "drive_update_metadata",
 
       readOnly: false,
+      access: "write",
       description:
         "Update a file's description and/or custom properties without touching its content. " +
         "properties is a string-to-string map merged into the file's existing properties; a null " +
@@ -1143,6 +1168,7 @@ export function createDriveTools(
       name: "drive_get_storage_quota",
 
       readOnly: true,
+      access: "read",
       description:
         "Storage quota and usage for the account (bytes): limit, usage, usageInDrive, " +
         "usageInDriveTrash, plus the signed-in user. limit is absent for unlimited plans. " +

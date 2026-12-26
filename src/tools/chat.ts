@@ -2,7 +2,7 @@ import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from
 import { basename, extname, join } from "node:path";
 import type { chat_v1 } from "@googleapis/chat";
 import { Readable } from "node:stream";
-import { decodeInlineFile, inlineFile, type ToolContent } from "./types.js";
+import { decodeInlineFile, inlineFile, type ToolContent, type ToolDef } from "./types.js";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
 import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
@@ -158,7 +158,7 @@ export function createChatTools(
   getClient: (account: string) => ChatClient | Promise<ChatClient> = getChat,
   getAccounts: () => string[] = getAccountNames,
   scopes: ScopeLookup = grantedScopes
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const space = { type: "string" as const, description: "Space name (spaces/AAA...), bare id, or chat.google.com room URL" };
 
@@ -167,6 +167,7 @@ export function createChatTools(
       name: "chat_list_spaces",
 
       readOnly: true,
+      access: "read",
       description:
         "List Google Chat spaces, group chats and DMs the account belongs to: name (spaces/...), " +
         "displayName, spaceType, spaceUri. filter e.g. 'spaceType = \"SPACE\"'. Needs scope " +
@@ -210,6 +211,7 @@ export function createChatTools(
       name: "chat_post_message",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Post a text message to a Google Chat space as the user. Chat formatting applies " +
         "(*bold*, _italic_, `code`, <url|label>). thread_key or thread_name replies in a " +
@@ -245,6 +247,7 @@ export function createChatTools(
       name: "chat_list_members",
 
       readOnly: true,
+      access: "read",
       description:
         "List the members of a Google Chat space: membership name, member (users/... and type), " +
         "role and state. show_invited includes pending invites. Needs scope chat.memberships. " +
@@ -290,6 +293,7 @@ export function createChatTools(
       name: "chat_add_members",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Add people to a Google Chat space by email: email for one, emails for many. Each " +
         "address is added independently and reported as {email, ok, membership | error}. " +
@@ -339,6 +343,7 @@ export function createChatTools(
     {
       name: "chat_create_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Create a named Google Chat space (SPACE) as the user, optionally with initial members by " +
         "email (created in one spaces.setup call, up to 20). external_users allows people outside the " +
@@ -380,6 +385,7 @@ export function createChatTools(
     {
       name: "chat_create_group_chat",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Create an unnamed Google Chat group chat with two or more other people by email (spaces.setup, " +
         "GROUP_CHAT). The caller is added automatically. Needs scope chat.spaces. " + accountDescription(getAccounts),
@@ -405,6 +411,7 @@ export function createChatTools(
     {
       name: "chat_find_or_create_dm",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Return the direct message space with one person by email, creating it if none exists " +
         "(spaces.findDirectMessage, then spaces.setup DIRECT_MESSAGE on not-found). Needs scope " +
@@ -435,6 +442,7 @@ export function createChatTools(
     {
       name: "chat_get_space",
       readOnly: true,
+      access: "read",
       description: "Get one Google Chat space: name, displayName, spaceType, description, guidelines, spaceUri. Needs scope chat.spaces. " + accountDescription(getAccounts),
       inputSchema: { type: "object" as const, properties: { account, space }, required: ["account", "space"] },
       handler: async (args: { account: string; space: string }) =>
@@ -447,6 +455,7 @@ export function createChatTools(
     {
       name: "chat_update_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Rename a Google Chat space or change its description or guidelines (spaces.patch with an " +
         "updateMask built from the fields passed). Needs scope chat.spaces. " + accountDescription(getAccounts),
@@ -489,6 +498,7 @@ export function createChatTools(
     {
       name: "chat_list_messages",
       readOnly: true,
+      access: "read",
       description:
         "List messages in a Google Chat space, newest first by default. Filter by after/before (RFC 3339 " +
         "timestamps on createTime) and thread_name. order is asc or desc. Needs scope chat.messages. " +
@@ -536,6 +546,7 @@ export function createChatTools(
     {
       name: "chat_get_message",
       readOnly: true,
+      access: "read",
       description: "Get one Google Chat message by full name (spaces/X/messages/Y) or space plus message id. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -553,6 +564,7 @@ export function createChatTools(
     {
       name: "chat_update_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Edit the text of a Google Chat message the user sent (messages.patch, updateMask text). Needs " +
         "scope chat.messages. " + accountDescription(getAccounts),
@@ -578,6 +590,7 @@ export function createChatTools(
     {
       name: "chat_delete_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: delete a Google Chat message the user sent (or, as a space manager, another's). " +
         "It cannot be undone. force also deletes the replies in its thread. Needs scope chat.messages. " +
@@ -603,6 +616,7 @@ export function createChatTools(
     {
       name: "chat_remove_member",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: remove a person from a Google Chat space by email or membership name " +
         "(spaces/X/members/Y). They lose access until re-added. Needs scope chat.memberships. " +
@@ -628,6 +642,7 @@ export function createChatTools(
     {
       name: "chat_update_member_role",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Set a space member's role to manager (ROLE_ASSISTANT_MANAGER) or member (ROLE_MEMBER) by email " +
         "or membership name. Needs scope chat.memberships. " + accountDescription(getAccounts),
@@ -656,6 +671,7 @@ export function createChatTools(
     {
       name: "chat_add_reaction",
       readOnly: false,
+      access: "send_share_delete",
       description: "Add an emoji reaction (unicode, e.g. a thumbs-up character) to a Google Chat message as the user. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -680,6 +696,7 @@ export function createChatTools(
     {
       name: "chat_list_reactions",
       readOnly: true,
+      access: "read",
       description: "List emoji reactions on a Google Chat message: reaction name, emoji, user. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -716,6 +733,7 @@ export function createChatTools(
     {
       name: "chat_remove_reaction",
       readOnly: false,
+      access: "send_share_delete",
       description: "DESTRUCTIVE: remove one of the user's emoji reactions, by full reaction name (spaces/X/messages/Y/reactions/Z, from chat_list_reactions). Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -734,6 +752,7 @@ export function createChatTools(
     {
       name: "chat_list_pins",
       readOnly: true,
+      access: "read",
       description:
         "List the pinned messages in a Google Chat space (pin names and the messages they pin). " +
         "Needs scope chat.spaces or chat.spaces.readonly. " +
@@ -763,6 +782,7 @@ export function createChatTools(
     {
       name: "chat_pin_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Pin a message in a Google Chat space so everyone sees it highlighted. Needs scope chat.spaces. " +
         accountDescription(getAccounts),
@@ -787,6 +807,7 @@ export function createChatTools(
     {
       name: "chat_unpin_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Unpin a pinned message in a Google Chat space. Pass the pin name from chat_list_pins " +
         "(spaces/X/messagePins/Y) or a message name, whose id equals its pin id. Needs scope chat.spaces. " +
@@ -815,6 +836,7 @@ export function createChatTools(
     {
       name: "chat_delete_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE AND PERMANENT: delete a Google Chat space and all its messages and memberships. " +
         "It cannot be undone and there is no trash. The caller must be allowed to delete the space (its owner/manager). " +
@@ -836,6 +858,7 @@ export function createChatTools(
     {
       name: "chat_get_read_state",
       readOnly: true,
+      access: "read",
       description:
         "Get the signed-in user's read state for a space (lastReadTime: messages after it show as unread). " +
         "With thread, returns that thread's read state instead. Only the caller's own state is available. " +
@@ -866,6 +889,7 @@ export function createChatTools(
     {
       name: "chat_mark_space_read",
       readOnly: false,
+      access: "write",
       description:
         "Set the signed-in user's last-read time for a space. Default is now, which marks the whole space read. " +
         "Pass an earlier RFC 3339 read_time to mark it (partly) unread. Only top-level messages are affected, not thread replies. " +
@@ -896,6 +920,7 @@ export function createChatTools(
     {
       name: "chat_get_notification_setting",
       readOnly: true,
+      access: "read",
       description:
         "Get the signed-in user's notification and mute settings for a Google Chat space. " +
         "Needs scope chat.users.spacesettings. " +
@@ -913,6 +938,7 @@ export function createChatTools(
     {
       name: "chat_set_notification_setting",
       readOnly: false,
+      access: "write",
       description:
         "Change the signed-in user's notifications for a space: notification_setting ALL, MAIN_CONVERSATIONS, FOR_YOU or OFF " +
         "(MAIN_CONVERSATIONS and FOR_YOU are unavailable in 1:1 DMs) and/or mute_setting MUTED or UNMUTED. " +
@@ -959,6 +985,7 @@ export function createChatTools(
     {
       name: "chat_search_messages",
       readOnly: true,
+      access: "read",
       description:
         "Search Google Chat messages across every DM and space the user belongs to, or narrow with filter terms. " +
         "query is the Chat search filter: keywords plus fields such as sender.name = \"users/a@b.c\", " +
@@ -1000,6 +1027,7 @@ export function createChatTools(
     {
       name: "chat_upload_attachment",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Upload a file and post it as an attachment in a Google Chat space, with optional message text and " +
         "thread reply. The file comes from file_path (local server, up to 200 MB) or inline as content_base64 " +
@@ -1064,6 +1092,7 @@ export function createChatTools(
     {
       name: "chat_download_attachment",
       readOnly: true,
+      access: "read",
       description:
         "Save a message's uploaded file attachments into dest_dir (absolute path, local server; refuses to " +
         "overwrite), or omit dest_dir to return them inline (each up to 10 MB). " +

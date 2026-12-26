@@ -1,3 +1,4 @@
+import type { ToolDef } from "./types.js";
 import type { drive_v3 } from "@googleapis/drive";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
@@ -39,7 +40,7 @@ export const COMMENT_FIELDS =
 export function createCommentTools(
   getClient: (account: string) => DriveClient | Promise<DriveClient> = getDrive,
   getAccounts: () => string[] = getAccountNames
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const fileId = { type: "string" as const, description: "Drive file ID (a Doc, Sheet, Slides deck or other file)" };
   const commentId = { type: "string" as const, description: "Comment ID from docs_list_comments" };
@@ -49,6 +50,7 @@ export function createCommentTools(
       name: "docs_list_comments",
 
       readOnly: true,
+      access: "read",
       description:
         "List comments on a Google Doc (or any Drive file) with their replies, author, quoted " +
         "text and resolved state. Open comments only unless include_resolved=true. " +
@@ -90,6 +92,7 @@ export function createCommentTools(
       name: "docs_add_comment",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Add a comment to a Google Doc (or any Drive file). Unanchored by default. quoted_text " +
         "attaches the passage being discussed (shown with the comment); anchor passes a raw " +
@@ -123,6 +126,7 @@ export function createCommentTools(
       name: "docs_reply_comment",
 
       readOnly: false,
+      access: "send_share_delete",
       description: `Reply to a comment on a Google Doc (or any Drive file). ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -149,6 +153,7 @@ export function createCommentTools(
       name: "docs_resolve_comment",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Resolve a comment (posts a reply with action=resolve, optionally with text). " +
         `reopen=true reopens a resolved comment instead. ${accountDescription(getAccounts)}`,
@@ -181,6 +186,7 @@ export function createCommentTools(
       name: "docs_reopen_comment",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Reopen a resolved comment (posts a reply with action=reopen, optionally with text). " +
         `Same as docs_resolve_comment with reopen=true. ${accountDescription(getAccounts)}`,
@@ -211,6 +217,7 @@ export function createCommentTools(
       name: "docs_delete_comment",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Delete a comment and its replies from a Google Doc (or any Drive file). Destructive and " +
         "not recoverable through the API; docs_resolve_comment hides a comment without deleting " +

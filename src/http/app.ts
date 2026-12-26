@@ -197,7 +197,8 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceUrl),
   });
 
-  app.all("/mcp", bearer, express.json({ limit: "4mb" }), async (req: Request, res: Response) => {
+  // A 10 MB inline file is about 14 MB as base64. Only a signed-in caller's body is read.
+  app.all("/mcp", bearer, express.json({ limit: "15mb" }), async (req: Request, res: Response) => {
     if (req.method !== "POST") {
       return void res
         .status(405)

@@ -245,20 +245,18 @@ test("allowed email completes code -> token -> tools/list over Streamable HTTP",
   const transport = new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${tokens.access_token}` } } });
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.ok(tools.length >= 190, `tools: ${tools.length}`);
-  assert.ok(tools.some((t) => t.name === "google_list_accounts"));
-  assert.ok(tools.some((t) => t.name === "gmail_search"));
-  const accounts = await client.callTool({ name: "google_list_accounts", arguments: {} });
+  assert.deepEqual(tools.map((t) => t.name).sort(), ["google_find", "google_read", "google_send_share_delete", "google_write"]);
+  const accounts = await client.callTool({ name: "google_read", arguments: { operation: "google_list_accounts" } });
   assert.match((accounts.content as any)[0].text, /work/);
 
   // Local-disk tools: refused, nothing written.
   const target = path.join(dir, "should-not-exist.bin");
-  const dl = await client.callTool({ name: "drive_download", arguments: { account: "work", file_id: "x", destination_path: target } });
+  const dl = await client.callTool({ name: "google_write", arguments: { operation: "drive_download", arguments: { account: "work", file_id: "x", destination_path: target } } });
   assert.equal(dl.isError, true);
   assert.match((dl.content as any)[0].text, /Refused/);
   assert.equal(fs.existsSync(target), false);
   const thumbDir = path.join(dir, "thumbs");
-  const th = await client.callTool({ name: "slides_save_thumbnail", arguments: { account: "work", presentation_id: "p", slide_id: "s", destination_path: path.join(thumbDir, "a.png") } });
+  const th = await client.callTool({ name: "google_write", arguments: { operation: "slides_save_thumbnail", arguments: { account: "work", presentation_id: "p", slide_id: "s", destination_path: path.join(thumbDir, "a.png") } } });
   assert.equal(th.isError, true);
   assert.equal(fs.existsSync(thumbDir), false);
   await client.close();

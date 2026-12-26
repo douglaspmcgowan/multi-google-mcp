@@ -394,6 +394,7 @@ export function createDriveTransferTool(
   return {
     name: "drive_transfer",
     readOnly: false,
+    access: "send_share_delete",
     description:
       "Handle large Drive transfers in one call. operation=unzip extracts a ZIP into a new Drive folder; " +
       "download_link returns a single-use file URL that expires in at most 30 minutes; " +
