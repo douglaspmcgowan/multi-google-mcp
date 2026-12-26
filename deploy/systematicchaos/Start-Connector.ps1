@@ -4,7 +4,7 @@
   Runs the multi-google connector in HTTP mode. Launched by the "multi-google-connector" Scheduled Task.
 .DESCRIPTION
   The Funnel is on only while this connector is the process listening on its port:
-  1. Removes this connector's Funnel mount (left over from a crash or a stopped task).
+  1. Removes this connector's Funnel mount and ends its old node, if a crash or a stopped task left them.
   2. Starts node; once node itself owns the listening socket on 127.0.0.1:<port>, publishes it with Funnel.
   3. When node exits (any code), removes the mount again, then exits with node's code so the task's
      restart-on-failure applies. No other process can be served unauthenticated in the restart window.
@@ -31,6 +31,9 @@ $env:MULTI_GOOGLE_PORT = [string]$port
 $env:MCP_TRANSPORT = 'http'
 
 if (Disable-ConnectorFunnel $port) { Write-Log 'removed a stale funnel mount before start' }
+
+$cleared = Stop-LeftoverConnector $port $log
+if ($cleared) { Write-Log $cleared }
 
 Set-Location -LiteralPath $RepoPath
 $node = (Get-Command node).Source
