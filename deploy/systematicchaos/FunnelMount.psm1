@@ -41,4 +41,22 @@ function Disable-ConnectorFunnel([int]$Port) {
   return ($LASTEXITCODE -eq 0)
 }
 
-Export-ModuleMember -Function Get-FunnelRootProxy, Enable-ConnectorFunnel, Disable-ConnectorFunnel
+# A stopped task can leave its node running and holding the port, so no new one can start. Ends that node, and
+# only that: a node process whose id is the last one the log says was listening here. Returns what it did.
+function Stop-LeftoverConnector([int]$Port, [string]$Log) {
+  $holder = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
+    Select-Object -First 1 -ExpandProperty OwningProcess
+  if (-not $holder) { return }
+  $name = (Get-Process -Id $holder -ErrorAction SilentlyContinue).ProcessName
+  $last = Select-String -LiteralPath $Log -Pattern "listening on 127\.0\.0\.1:$Port \(pid (\d+)\)" -ErrorAction SilentlyContinue | Select-Object -Last 1
+  if ($name -ne 'node' -or -not $last -or [int]$last.Matches[0].Groups[1].Value -ne $holder) {
+    return "port $Port is held by $name (pid $holder), not this connector; left alone"
+  }
+  try {
+    Stop-Process -Id $holder -Force -ErrorAction Stop
+    Wait-Process -Id $holder -Timeout 10 -ErrorAction SilentlyContinue
+    "ended the leftover connector (pid $holder)"
+  } catch { "could not end the leftover connector (pid $holder): $($_.Exception.Message)" }
+}
+
+Export-ModuleMember -Function Stop-LeftoverConnector, Get-FunnelRootProxy, Enable-ConnectorFunnel, Disable-ConnectorFunnel
