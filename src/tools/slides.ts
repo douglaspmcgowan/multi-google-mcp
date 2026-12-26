@@ -1,7 +1,8 @@
+import type { ToolDef } from "./types.js";
 import type { slides_v1 } from "@googleapis/slides";
 import fs from "fs";
 import path from "path";
-import { getAuthenticatedClient } from "../auth.js";
+import { getAuthenticatedClient, requestTimeouts } from "../auth.js";
 import { getAccountNames } from "../config.js";
 
 type SlidesClient = slides_v1.Slides;
@@ -100,7 +101,7 @@ export function outlineToRequests(
 export function createSlidesTools(
   getClient: (account: string) => SlidesClient | Promise<SlidesClient> = getSlides,
   getAccounts: () => string[] = getAccountNames
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const presentationId = { type: "string" as const, description: "Google Slides file ID" };
 
@@ -109,6 +110,7 @@ export function createSlidesTools(
       name: "slides_get_structure",
 
       readOnly: true,
+      access: "read",
       description:
         "Read a Google Slides deck as one entry per slide: the slide's object ID and the object " +
         "ID and current text of each shape on it. Those object IDs are what slides_batch_update " +
@@ -134,6 +136,7 @@ export function createSlidesTools(
       name: "slides_replace_text",
 
       readOnly: false,
+      access: "write",
       description:
         "Find and replace text across every slide in a deck, leaving layout and styling alone. " +
         `${accountDescription(getAccounts)}`,
@@ -185,6 +188,7 @@ export function createSlidesTools(
       name: "slides_add_from_outline",
 
       readOnly: false,
+      access: "write",
       description:
         "Append slides to a deck from a plain outline — a title and optional bullets per slide. " +
         "Slides has no HTML import, so this is the direct route to building a deck; the other " +
@@ -234,6 +238,7 @@ export function createSlidesTools(
       name: "slides_batch_update",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Apply raw Slides API requests: createSlide, insertText, deleteText, createImage, " +
         "updateShapeProperties, updateTextStyle, tables and the rest. The whole batch is applied " +
@@ -271,6 +276,7 @@ export function createSlidesTools(
       name: "slides_read_text",
 
       readOnly: true,
+      access: "read",
       description:
         "Read all the text of a deck, slide by slide: text in shapes, table cells and the speaker " +
         "notes of each slide, with the object ID of every element. slides_get_structure returns " +
@@ -295,6 +301,7 @@ export function createSlidesTools(
       name: "slides_get_thumbnail",
 
       readOnly: true,
+      access: "read",
       description:
         "Get a short-lived image URL for a slide's thumbnail (PNG). Use slides_get_structure for " +
         "slide object IDs. The URL expires after about 30 minutes and is only meant to be " +
@@ -320,6 +327,7 @@ export function createSlidesTools(
       name: "slides_save_thumbnail",
 
       readOnly: false,
+      access: "write",
       description:
         "Render a slide's thumbnail as PNG: saved to destination_path (local server), or returned inline " +
         `as an image without it. Use slides_get_thumbnail for just the URL. ${accountDescription(getAccounts)}`,
@@ -345,7 +353,7 @@ export function createSlidesTools(
         const res = await slides.presentations.pages.getThumbnail(thumbnailRequest(args) as never);
         const url = res.data.contentUrl;
         if (!url) throw new Error("Slides returned no thumbnail URL");
-        const image = await fetch(url);
+        const image = await fetch(url, { signal: AbortSignal.timeout(requestTimeouts.ms) });
         if (!image.ok) throw new Error(`thumbnail download failed: HTTP ${image.status}`);
         const bytes = Buffer.from(await image.arrayBuffer());
         if (!args.destination_path) {
@@ -365,6 +373,7 @@ export function createSlidesTools(
       name: "slides_delete_slide",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: delete a slide (or any page element) by object ID, with everything on it. " +
         "Recoverable only from Drive version history. Get object IDs from slides_get_structure. " +
@@ -391,6 +400,7 @@ export function createSlidesTools(
       name: "slides_duplicate_slide",
 
       readOnly: false,
+      access: "write",
       description:
         "Duplicate a slide; the copy is inserted right after the original. Returns the new " +
         "slide's object ID. Use slides_reorder_slides to move it. " +
@@ -418,6 +428,7 @@ export function createSlidesTools(
       name: "slides_reorder_slides",
 
       readOnly: false,
+      access: "write",
       description:
         "Move slides to a new position. slide_ids are moved together, keeping their current " +
         "relative order, so that the first lands at insertion_index (0-based, counted in the deck " +
@@ -451,6 +462,7 @@ export function createSlidesTools(
       name: "slides_insert_image",
 
       readOnly: false,
+      access: "write",
       description:
         "Insert an image from a public URL onto a slide (PNG, JPEG or GIF under 50MB; Google " +
         "fetches the URL). Optional position and size in points (1pt = 12700 EMU); omit them to " +
@@ -514,6 +526,7 @@ export function createSlidesTools(
       name: "slides_set_speaker_notes",
 
       readOnly: false,
+      access: "write",
       description:
         "Replace a slide's speaker notes with the given text (empty string clears them). " +
         "Overwrites any existing notes. Read them first with slides_read_text. " +

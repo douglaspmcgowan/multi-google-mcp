@@ -68,6 +68,7 @@ export function createTasksTools(
     {
       name: "tasks_list_lists",
       readOnly: true,
+      access: "read",
       description: `List the Google Tasks lists in an account. ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>
@@ -80,6 +81,7 @@ export function createTasksTools(
     {
       name: "tasks_list",
       readOnly: true,
+      access: "read",
       description: `List tasks in a Google Tasks list (up to max_results, default 100). Completed and hidden tasks are excluded unless requested; due_min/due_max (RFC 3339 or YYYY-MM-DD) bound the due date. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -120,6 +122,7 @@ export function createTasksTools(
     {
       name: "tasks_create",
       readOnly: false,
+      access: "write",
       description: `Create a task in a Google Tasks list. due is an RFC 3339 timestamp or a YYYY-MM-DD date. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -160,6 +163,7 @@ export function createTasksTools(
     {
       name: "tasks_update",
       readOnly: false,
+      access: "write",
       description: `Change a task's title, notes or due date. Pass due as an empty string to clear the due date. To change the parent or order use tasks_move. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -199,6 +203,7 @@ export function createTasksTools(
     {
       name: "tasks_complete",
       readOnly: false,
+      access: "write",
       description: `Mark a task completed, or reopen it with completed: false. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -228,6 +233,7 @@ export function createTasksTools(
     {
       name: "tasks_get",
       readOnly: true,
+      access: "read",
       description: `Get one task by ID. ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account, list_id: listId, task_id: taskId }, required: ["account", "task_id"] },
       handler: async (args: { account: string; list_id?: string; task_id: string }) =>
@@ -240,6 +246,7 @@ export function createTasksTools(
     {
       name: "tasks_delete",
       readOnly: false,
+      access: "send_share_delete",
       description: `DESTRUCTIVE: deletes a task (and its subtasks) from the list. ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account, list_id: listId, task_id: taskId }, required: ["account", "task_id"] },
       handler: async (args: { account: string; list_id?: string; task_id: string }) =>
@@ -252,6 +259,7 @@ export function createTasksTools(
     {
       name: "tasks_move",
       readOnly: false,
+      access: "write",
       description:
         "Reorder a task, make it a subtask of another task, promote it to top level, or move it to another list. " +
         "parent and previous are both optional; with neither, the task becomes the first top-level task of its list. " +
@@ -291,6 +299,7 @@ export function createTasksTools(
     {
       name: "tasks_clear_completed",
       readOnly: false,
+      access: "send_share_delete",
       description: `Hide every completed task in a list (the API's clear: they stop appearing in tasks_list unless show_hidden is true). ${accountDescription(getAccounts)}`,
       inputSchema: { type: "object" as const, properties: { account, list_id: listId }, required: ["account"] },
       handler: async (args: { account: string; list_id?: string }) =>
@@ -303,6 +312,7 @@ export function createTasksTools(
     {
       name: "tasks_create_list",
       readOnly: false,
+      access: "write",
       description: `Create a Google Tasks list. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -319,6 +329,7 @@ export function createTasksTools(
     {
       name: "tasks_rename_list",
       readOnly: false,
+      access: "write",
       description: `Rename a Google Tasks list. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -339,6 +350,7 @@ export function createTasksTools(
     {
       name: "tasks_delete_list",
       readOnly: false,
+      access: "send_share_delete",
       description: `DESTRUCTIVE: deletes a Google Tasks list and every task in it. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,

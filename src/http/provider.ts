@@ -332,6 +332,10 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       this.opts.store.purge(now, s);
       s.accessTokens[sha256(access)] = { ...base, expiresAt: now + ACCESS_TTL_MS };
       s.refreshTokens[sha256(refresh)] = { ...base, expiresAt: now + REFRESH_TTL_MS };
+      // Registration gives a client secret 30 days, which would end a grant that is still in use.
+      // It now lasts exactly as long as the newest refresh token.
+      const registered = s.clients[clientId];
+      if (registered?.client_secret_expires_at) registered.client_secret_expires_at = Math.floor((now + REFRESH_TTL_MS) / 1000);
     });
     return {
       access_token: access,

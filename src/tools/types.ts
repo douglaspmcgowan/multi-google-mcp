@@ -1,3 +1,5 @@
+export type Access = "read" | "write" | "send_share_delete";
+
 /** The shape every registered tool has. `readOnly` is required: a tool cannot be left unmarked. */
 export interface ToolDef {
   name: string;
@@ -8,6 +10,12 @@ export interface ToolDef {
    * tool where this is false from the tool list.
    */
   readOnly: boolean;
+  /**
+   * Which compact tool may run it (src/compact.ts). "read" exactly when readOnly. "write": only the account
+   * owner sees it, or it can be undone. "send_share_delete": reaches other people, changes access, forwards
+   * mail, transfers ownership or deletes. When unsure, use "send_share_delete".
+   */
+  access: Access;
   inputSchema: any;
   handler: (args: any) => Promise<ToolResult>;
 }

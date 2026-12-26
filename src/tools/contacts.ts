@@ -130,6 +130,7 @@ export function createContactsTools(
     {
       name: "contacts_search_directory",
       readOnly: true,
+      access: "read",
       description:
         "Search the organization's Workspace directory (colleagues' domain profiles and shared domain contacts) by name or email prefix. " +
         "Works only for Google Workspace accounts (for example a school or company account); a personal gmail.com account returns an error or nothing. " +
@@ -161,6 +162,7 @@ export function createContactsTools(
     {
       name: "contacts_list_directory",
       readOnly: true,
+      access: "read",
       description:
         "List people in the organization's Workspace directory, one page at a time. " +
         "Works only for Google Workspace accounts; a personal gmail.com account has no directory. " +
@@ -187,6 +189,7 @@ export function createContactsTools(
     {
       name: "contacts_list",
       readOnly: true,
+      access: "read",
       description: `List an account's saved contacts (names, emails, phones, organizations), one page at a time. Pass next_page_token from the previous result for more. ${acct}`,
       inputSchema: {
         type: "object" as const,
@@ -216,6 +219,7 @@ export function createContactsTools(
     {
       name: "contacts_get",
       readOnly: true,
+      access: "read",
       description: `Get one saved contact in full, including its etag and group memberships. ${acct}`,
       inputSchema: { type: "object" as const, properties: { account, resource_name: resourceName }, required: ["account", "resource_name"] },
       handler: async (args: { account: string; resource_name: string }) =>
@@ -228,6 +232,7 @@ export function createContactsTools(
     {
       name: "contacts_create",
       readOnly: false,
+      access: "write",
       description: `Create a saved contact. Provide at least one field. ${acct}`,
       inputSchema: { type: "object" as const, properties: { account, ...contactFieldProps }, required: ["account"] },
       handler: async (args: { account: string } & ContactFields) =>
@@ -242,6 +247,7 @@ export function createContactsTools(
     {
       name: "contacts_update",
       readOnly: false,
+      access: "write",
       description:
         "Change fields on a saved contact. Only the fields you pass change; a list field (emails, phones) is replaced whole. " +
         `The API needs the contact's current etag; it is fetched for you unless you pass etag. ${acct}`,
@@ -279,6 +285,7 @@ export function createContactsTools(
     {
       name: "contacts_delete",
       readOnly: false,
+      access: "send_share_delete",
       description: `DESTRUCTIVE: permanently deletes a saved contact from the account. It cannot be undone through this server. ${acct}`,
       inputSchema: { type: "object" as const, properties: { account, resource_name: resourceName }, required: ["account", "resource_name"] },
       handler: async (args: { account: string; resource_name: string }) =>
@@ -291,6 +298,7 @@ export function createContactsTools(
     {
       name: "contacts_list_groups",
       readOnly: true,
+      access: "read",
       description: `List contact groups (labels) with their resource names and member counts. ${acct}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>
@@ -310,6 +318,7 @@ export function createContactsTools(
     {
       name: "contacts_create_group",
       readOnly: false,
+      access: "write",
       description: `Create a contact group (label). ${acct}`,
       inputSchema: {
         type: "object" as const,
@@ -328,6 +337,7 @@ export function createContactsTools(
   const groupTool = (name: string, verb: string, key: "resourceNamesToAdd" | "resourceNamesToRemove"): ToolDef => ({
     name,
     readOnly: false,
+    access: "write",
     description: `${verb} one or more saved contacts in a contact group. ${acct}`,
     inputSchema: {
       type: "object" as const,
@@ -358,6 +368,7 @@ export function createContactsTools(
   more.push({
     name: "contacts_copy_other_to_my_contacts",
     readOnly: false,
+    access: "write",
     description:
       "Copy an 'other contact' (someone the account has emailed) into saved contacts. Needs both the contacts and " +
       `contacts.other.readonly scopes. ${acct}`,
@@ -386,6 +397,7 @@ export function createContactsTools(
     {
       name: "contacts_search",
       readOnly: true,
+      access: "read",
       description:
         "Look up people by name, email or phone in an account's saved contacts and in the 'other contacts' " +
         `(people it has emailed). Returns names, email addresses and phone numbers. ${accountDescription(getAccounts)}`,

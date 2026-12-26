@@ -24,6 +24,39 @@ export interface OAuthFlowOptions {
   timeoutSeconds?: number;
 }
 
+/**
+ * How long one Google request may take. Without a limit an unanswered call hangs
+ * the MCP request for good. `streamBodyMs` applies when the request body is a
+ * stream (uploads).
+ */
+export const requestTimeouts = { ms: 60_000, streamBodyMs: 30 * 60_000 };
+
+/**
+ * Ends every request this client makes (token refresh included) when Google does
+ * not answer in time. The timer stops once the request resolves, so a streamed
+ * download that has started is never cut.
+ */
+function limitRequestTime(client: OAuth2Client): void {
+  client.transporter.defaults.adapter = async (opts, next) => {
+    const isStream = (v: unknown) => typeof (v as { pipe?: unknown } | undefined)?.pipe === "function";
+    const ms = isStream(opts.data) || isStream(opts.body) ? requestTimeouts.streamBodyMs : requestTimeouts.ms;
+    const abort = new AbortController();
+    const timer = setTimeout(
+      () => abort.abort(new Error(`Google did not answer within ${Math.round(ms / 1000)} s. A change may still have been applied; check before repeating it.`)),
+      ms
+    );
+    opts.signal = opts.signal ? AbortSignal.any([opts.signal, abort.signal]) : abort.signal;
+    try {
+      return await next(opts);
+    } catch (error) {
+      // The fetch reports only "aborted"; say why.
+      throw abort.signal.aborted ? abort.signal.reason : error;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export function createOAuth2Client(clientId: string, clientSecret: string) {
   return new OAuth2Client(clientId, clientSecret, REDIRECT_URI);
 }
@@ -41,6 +74,7 @@ export function getAuthenticatedClient(accountName: string) {
   }
   const client = createOAuth2Client(config.clientId, config.clientSecret);
   client.setCredentials(tokens);
+  limitRequestTime(client);
 
   // Auto-refresh tokens and persist them
   client.on("tokens", (newTokens) => {

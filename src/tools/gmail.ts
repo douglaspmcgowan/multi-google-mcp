@@ -544,6 +544,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_drafts",
     readOnly: true,
+    access: "read",
     description: `List drafts (id, message id, thread id, To, Subject, Date; no bodies). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -556,6 +557,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_update_draft",
     readOnly: false,
+    access: "write",
     description: `Replace an existing draft's content. Same arguments as gmail_draft plus draft_id. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -570,6 +572,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_delete_draft",
     readOnly: false,
+    access: "send_share_delete",
     description: `Delete a draft. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -584,6 +587,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_attachments",
     readOnly: true,
+    access: "read",
     description: `List a message's attachments (filename, MIME type, size, attachment id). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -596,6 +600,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_download_attachment",
     readOnly: false,
+    access: "write",
     description: `Save one attachment into dest_dir (absolute path, local server; refuses to overwrite), or omit dest_dir to return it inline in the result (up to 10 MB). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -620,6 +625,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_modify_labels",
     readOnly: false,
+    access: "write",
     description: `Add or remove labels (by name or id) on messages (message_ids) or a whole thread (thread_id). Cannot trash or delete. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -638,6 +644,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_archive",
     readOnly: false,
+    access: "write",
     description: `Archive messages or a thread (removes the INBOX label). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -654,6 +661,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_mark_read",
     readOnly: false,
+    access: "write",
     description: `Mark messages or a thread read (removes UNREAD); read: false marks them unread again. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -674,6 +682,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_read_thread",
     readOnly: true,
+    access: "read",
     description: `Read every message in a thread, in order, with From, To, Cc, Date, Subject and plain-text body; attachments listed by name. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -686,6 +695,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_search_all",
     readOnly: true,
+    access: "read",
     description: `Search every configured account (or a subset) at once; results are grouped by account and one account failing does not fail the others. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -702,6 +712,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_search",
     readOnly: true,
+    access: "read",
     description: `Search emails in a specific Google account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -751,6 +762,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_read",
     readOnly: true,
+    access: "read",
     description: `Read a specific email by ID. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -806,6 +818,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_send",
     readOnly: false,
+    access: "send_share_delete",
     description: `Send an email from a specific Google account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -841,6 +854,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_draft",
     readOnly: false,
+    access: "write",
     description: `Create a draft email in a specific Google account. Optionally thread it as a reply (reply_to_message_id), make it a forward with the original attachments (forward_message_id), or attach local files. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -879,6 +893,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_labels",
     readOnly: true,
+    access: "read",
     description: `List all labels in a Gmail account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -1250,6 +1265,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_trash",
       readOnly: false,
+      access: "send_share_delete",
       description: `Move messages (message_ids) and/or whole threads (thread_ids) to Trash. Recoverable with gmail_untrash for about 30 days; this server has no permanent delete. ${acc()}`,
       inputSchema: oneAccount({ message_ids: idList("Message IDs"), thread_ids: idList("Thread IDs") }),
       handler: async (a: any) => run(a.account, NEEDS.modify, (g) => setTrashed(g, a, true)),
@@ -1257,6 +1273,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_untrash",
       readOnly: false,
+      access: "write",
       description: `Restore messages (message_ids) and/or threads (thread_ids) from Trash. ${acc()}`,
       inputSchema: oneAccount({ message_ids: idList("Message IDs"), thread_ids: idList("Thread IDs") }),
       handler: async (a: any) => run(a.account, NEEDS.modify, (g) => setTrashed(g, a, false)),
@@ -1264,6 +1281,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_send_draft",
       readOnly: false,
+      access: "send_share_delete",
       description: `SENDS an existing draft to its recipients immediately (cannot be undone). Draft IDs come from gmail_list_drafts or gmail_draft. ${acc()}`,
       inputSchema: oneAccount({ draft_id: { type: "string", description: "Draft ID" } }, ["draft_id"]),
       handler: async (a: any) => run(a.account, NEEDS.send, (g) => sendDraft(g, a.draft_id)),
@@ -1271,6 +1289,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_create_label",
       readOnly: false,
+      access: "write",
       description: `Create a label (nest with "Parent/Child" in the name). Optional visibility and colour. ${acc()}`,
       inputSchema: oneAccount({ name: { type: "string", description: "Label name" }, ...labelFields }, ["name"]),
       handler: async (a: any) => run(a.account, NEEDS.labels, (g) => createLabel(g, a)),
@@ -1278,6 +1297,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_label",
       readOnly: false,
+      access: "write",
       description: `Rename a label or change its visibility or colour. Only the fields you pass change. ${acc()}`,
       inputSchema: oneAccount(
         { label: { type: "string", description: "Existing label name or id" }, name: { type: "string", description: "New name" }, ...labelFields },
@@ -1288,6 +1308,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_delete_label",
       readOnly: false,
+      access: "send_share_delete",
       description: `Delete a user label. Messages keep their other labels and stay in the mailbox; only the label is removed. ${acc()}`,
       inputSchema: oneAccount({ label: { type: "string", description: "Label name or id" } }, ["label"]),
       handler: async (a: any) => run(a.account, NEEDS.labels, (g) => deleteLabel(g, a.label)),
@@ -1295,6 +1316,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_filters",
       readOnly: true,
+      access: "read",
       description: `List the account's filters (criteria and actions with ids). Needs the gmail.settings.basic scope. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listFilters(g)),
@@ -1302,6 +1324,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_create_filter",
       readOnly: false,
+      access: "send_share_delete",
       description: `Create a STANDING filter that acts on every future matching incoming message (label, archive, mark read, star, mark important, never spam). Needs at least one criterion and one action. Optional forward redirects matching mail to an address that is ALREADY a verified forwarding address (see gmail_list_forwarding_addresses); this server cannot add or verify forwarding addresses, so Gmail rejects any other address. Does not apply to existing mail. ${acc()}`,
       inputSchema: oneAccount({
         from: { type: "string" },
@@ -1326,6 +1349,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_delete_filter",
       readOnly: false,
+      access: "send_share_delete",
       description: `Delete a filter by id (from gmail_list_filters). Mail already filtered is unchanged. ${acc()}`,
       inputSchema: oneAccount({ filter_id: { type: "string" } }, ["filter_id"]),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => deleteFilter(g, a.filter_id)),
@@ -1333,6 +1357,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_vacation",
       readOnly: true,
+      access: "read",
       description: `Read the auto-reply (vacation responder) settings. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => getVacation(g)),
@@ -1340,6 +1365,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_set_vacation",
       readOnly: false,
+      access: "send_share_delete",
       description: `Turn the auto-reply on or off. When ON it automatically answers incoming senders until end_time or until turned off. Replaces all auto-reply settings, so pass every field you want kept. start_time and end_time are ISO date-times or epoch ms. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1359,6 +1385,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_send_as",
       readOnly: true,
+      access: "read",
       description: `List send-as aliases with display name, verification status and current signature. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listSendAs(g)),
@@ -1366,6 +1393,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_signature",
       readOnly: false,
+      access: "send_share_delete",
       description: `Replace the signature on a send-as address; it is appended to every email sent from it from now on. HTML allowed; an empty string clears it. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1379,6 +1407,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_profile",
       readOnly: true,
+      access: "read",
       description: `Account email address, message and thread totals, and the current historyId. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.read, (g) => getProfile(g)),
@@ -1386,6 +1415,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_history",
       readOnly: true,
+      access: "read",
       description: `List mailbox changes (messages added/deleted, label changes) since a historyId from gmail_get_profile. Gmail keeps history for about a week; an expired id errors. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1402,6 +1432,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_forwarding_addresses",
       readOnly: true,
+      access: "read",
       description: `List the account's forwarding addresses with verification status (accepted or pending). Read-only: Google allows adding or deleting them only for service accounts with domain-wide delegation. Reads work with gmail.settings.basic, gmail.modify or gmail.readonly. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listForwardingAddresses(g)),
@@ -1409,6 +1440,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_forwarding_address",
       readOnly: true,
+      access: "read",
       description: `Get one forwarding address and its verification status. ${acc()}`,
       inputSchema: oneAccount({ forwarding_email: { type: "string" } }, ["forwarding_email"]),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getForwardingAddress(g, a.forwarding_email)),
@@ -1416,6 +1448,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_auto_forwarding",
       readOnly: true,
+      access: "read",
       description: `Read the auto-forwarding setting (enabled, target address, what happens to the original). Read-only: changing it is a service-account-only method. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getAutoForwarding(g)),
@@ -1423,6 +1456,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_imap",
       readOnly: true,
+      access: "read",
       description: `Read the IMAP access settings (enabled, auto-expunge, expunge behavior, folder size limit). ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getImap(g)),
@@ -1430,6 +1464,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_imap",
       readOnly: false,
+      access: "send_share_delete",
       description: `Change IMAP access. Only the fields you pass change. Turning IMAP off signs mail apps out of this account. expunge_behavior: archive, trash or deleteForever (deleteForever permanently deletes messages an IMAP client deletes). max_folder_size: 0, 1000, 2000, 5000 or 10000. ${acc()}`,
       inputSchema: oneAccount({
         enabled: { type: "boolean" },
@@ -1442,6 +1477,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_pop",
       readOnly: true,
+      access: "read",
       description: `Read the POP access settings (which messages POP can fetch and what happens to them afterwards). ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getPop(g)),
@@ -1449,6 +1485,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_pop",
       readOnly: false,
+      access: "send_share_delete",
       description: `Change POP access. Only the fields you pass change. access_window: disabled, fromNowOn or allMail. disposition (after a message is fetched): leaveInInbox, archive, trash or markRead. ${acc()}`,
       inputSchema: oneAccount({
         access_window: { type: "string", enum: POP_WINDOW },
@@ -1459,6 +1496,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_language",
       readOnly: true,
+      access: "read",
       description: `Read the Gmail display language. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getLanguage(g)),
@@ -1466,6 +1504,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_language",
       readOnly: false,
+      access: "write",
       description: `Set the Gmail display language (RFC 3066 tag such as en-GB, fr, ja). Gmail may save a close variant; the saved value is returned. ${acc()}`,
       inputSchema: oneAccount({ display_language: { type: "string" } }, ["display_language"]),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => updateLanguage(g, a)),

@@ -23,7 +23,7 @@ export function jsonSchemaToZod(schema: any): Record<string, z.ZodTypeAny> {
   return shape;
 }
 
-function parseJsonString(value: unknown): unknown {
+export function parseJsonString(value: unknown): unknown {
   if (typeof value !== "string") return value;
   const trimmed = value.trim();
   if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return value;

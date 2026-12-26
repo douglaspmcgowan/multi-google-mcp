@@ -17,6 +17,7 @@ import { reauthCommand } from "./scopes.js";
 import { getAccountNames, isReadOnlyMode, loadConfig } from "./config.js";
 import { jsonSchemaToZod } from "./schema.js";
 import { localPathRefusal } from "./http/local-paths.js";
+import { registerCompactTools } from "./compact.js";
 
 export const allTools: ToolDef[] = [
   ...gmailTools,
@@ -33,6 +34,45 @@ export const allTools: ToolDef[] = [
   ...tasksTools,
   ...contactsTools,
 ];
+
+export type Toolset = "compact" | "full";
+
+/**
+ * MULTI_GOOGLE_TOOLSET=compact|full picks the tool list; unset (or anything
+ * else) means compact for the remote connector and full for stdio. Pure.
+ */
+export function resolveToolset(env: Record<string, string | undefined>, remote: boolean): Toolset {
+  const v = (env.MULTI_GOOGLE_TOOLSET ?? "").trim().toLowerCase();
+  if (v === "compact" || v === "full") return v;
+  return remote ? "compact" : "full";
+}
+
+/** The account list, as one more operation beside the module tools. */
+export function accountsTool(remote: boolean): ToolDef {
+  return {
+    name: "google_list_accounts",
+    description: "List all connected Google accounts",
+    readOnly: true,
+    access: "read",
+    inputSchema: { type: "object", properties: {} },
+    handler: async () => {
+      const names = getAccountNames();
+      if (names.length === 0) {
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: remote
+                ? "No accounts in the encrypted store. On the host run: npm run store:migrate"
+                : "No accounts connected. Run this in the terminal:\n\ncd ~/multi-google-mcp && npm run setup",
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text" as const, text: `Connected accounts: ${names.join(", ")}` }] };
+    },
+  };
+}
 
 export interface ServerOptions {
   /** Remote (HTTP) mode: refuse local-path arguments and audit every call. */
@@ -57,7 +97,7 @@ function errorResult(args: any, error: any): ToolResult {
   return { content: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
 }
 
-/** Builds an McpServer with every tool registered. Stdio passes no options and behaves as before. */
+/** Builds an McpServer. Stdio passes no options and gets the full tool list unless MULTI_GOOGLE_TOOLSET says compact. */
 export function createMcpServer(opts: ServerOptions = {}): McpServer {
   const server = new McpServer({ name: "multi-google", version: "1.0.0" });
 
@@ -87,31 +127,24 @@ export function createMcpServer(opts: ServerOptions = {}): McpServer {
     return result;
   };
 
-  for (const tool of filterTools(allTools, isReadOnlyMode(process.env, loadedConfig))) {
-    server.tool(tool.name, tool.description, jsonSchemaToZod(tool.inputSchema), wrap(tool.name, (a) => tool.handler(a)) as any);
-  }
+  const readOnly = isReadOnlyMode(process.env, loadedConfig);
+  const allOperations = [...allTools, accountsTool(!!remote)];
+  const operations = filterTools(allOperations, readOnly);
 
-  server.tool(
-    "google_list_accounts",
-    "List all connected Google accounts",
-    {},
-    wrap("google_list_accounts", async () => {
-      const names = getAccountNames();
-      if (names.length === 0) {
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: remote
-                ? "No accounts in the encrypted store. On the host run: npm run store:migrate"
-                : "No accounts connected. Run this in the terminal:\n\ncd ~/multi-google-mcp && npm run setup",
-            },
-          ],
-        };
+  if (resolveToolset(process.env, !!remote) === "compact") {
+    const accounts = () => {
+      try {
+        return getAccountNames();
+      } catch {
+        return [];
       }
-      return { content: [{ type: "text" as const, text: `Connected accounts: ${names.join(", ")}` }] };
-    }) as any
-  );
+    };
+    registerCompactTools(server, { operations, allOperations, readOnly, accounts, wrap });
+  } else {
+    for (const tool of operations) {
+      server.tool(tool.name, tool.description, jsonSchemaToZod(tool.inputSchema), wrap(tool.name, (a) => tool.handler(a)) as any);
+    }
+  }
 
   return server;
 }

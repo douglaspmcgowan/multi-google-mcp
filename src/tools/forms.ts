@@ -1,3 +1,4 @@
+import type { ToolDef } from "./types.js";
 import type { drive_v3 } from "@googleapis/drive";
 import type { forms_v1 } from "@googleapis/forms";
 import { getAuthenticatedClient } from "../auth.js";
@@ -272,7 +273,7 @@ export function createFormsTools(
   getAccounts: () => string[] = getAccountNames,
   scopes: ScopeLookup = grantedScopes,
   getDriveClient: (account: string) => DriveLike | Promise<DriveLike> = getDriveFor
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const formId = { type: "string" as const, description: "Form ID (from the form's URL /forms/d/<id>/edit)" };
   const index = { type: "number" as const, description: "Item index (0 = first item)" };
@@ -282,6 +283,7 @@ export function createFormsTools(
       name: "forms_create",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Create a Google Form with questions in one call. Forms created through the API start unpublished, so " +
         "this publishes and accepts responses unless publish=false. " +
@@ -352,6 +354,7 @@ export function createFormsTools(
       name: "forms_set_publish_settings",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Publish or unpublish a Google Form, and set whether it accepts responses. A form must be published " +
         "before its responder link works for others; unpublished forms cannot accept responses. " +
@@ -389,6 +392,7 @@ export function createFormsTools(
       name: "forms_responder_url",
 
       readOnly: true,
+      access: "read",
       description:
         "Return a Google Form's responder link and publish state as a short summary line, plus the edit URL. " +
         accountDescription(getAccounts),
@@ -422,6 +426,7 @@ export function createFormsTools(
       name: "forms_list",
 
       readOnly: true,
+      access: "read",
       description:
         "List the Google Forms in an account's Drive (newest first): id, name, modified time and link. " +
         accountDescription(getAccounts),
@@ -450,6 +455,7 @@ export function createFormsTools(
       name: "forms_get",
 
       readOnly: true,
+      access: "read",
       description:
         "Read a Google Form's full structure: info, settings, responderUri, linkedSheetId and every " +
         "item with its itemId and question ids and types (choice options, scale bounds, etc.), in " +
@@ -471,6 +477,7 @@ export function createFormsTools(
       name: "forms_add_questions",
 
       readOnly: false,
+      access: "write",
       description:
         "Append items to an existing Google Form (same shapes as forms_create). By default they go after the " +
         "current last item; position inserts them at that item index instead. Returns the form's new item count. " +
@@ -515,6 +522,7 @@ export function createFormsTools(
       name: "forms_update_info",
 
       readOnly: false,
+      access: "write",
       description:
         "Change a form's title and/or description (updateFormInfo). Only the fields given change. " +
         "The Drive document title cannot be changed through batchUpdate. " +
@@ -554,6 +562,7 @@ export function createFormsTools(
       name: "forms_update_settings",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Change a form's settings (updateSettings): quiz_mode turns grading on or off (false deletes all " +
         "question grading); email_collection is DO_NOT_COLLECT, VERIFIED (signed-in account) or " +
@@ -597,6 +606,7 @@ export function createFormsTools(
       name: "forms_update_item",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Replace the item at an index (updateItem). item is a Forms API Item object (raw shape, e.g. " +
         "{title, questionItem: {question: {required, textQuestion: {paragraph: false}}}}); update_mask lists the " +
@@ -632,6 +642,7 @@ export function createFormsTools(
       name: "forms_move_item",
 
       readOnly: false,
+      access: "write",
       description:
         "Move the item at from_index so it sits at to_index (moveItem). Read forms_get first for indexes. " +
         accountDescription(getAccounts),
@@ -671,6 +682,7 @@ export function createFormsTools(
       name: "forms_delete_item",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Delete the item at an index (deleteItem). Removes the question and the link from existing answers to it; " +
         "the form's responses themselves are kept. Read forms_get first for indexes. " +
@@ -695,6 +707,7 @@ export function createFormsTools(
       name: "forms_batch_update",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Apply raw Forms API batchUpdate requests: createItem, updateItem (with updateMask), " +
         "moveItem, deleteItem (destructive: removes the question and the answers' link to it), " +
@@ -740,6 +753,7 @@ export function createFormsTools(
       name: "forms_watch_create",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Watch a form for changes (SCHEMA: edits to questions and settings) or new submissions (RESPONSES). " +
         "Notifications are published to a Cloud Pub/Sub topic that must already exist in the calling project " +
@@ -778,6 +792,7 @@ export function createFormsTools(
       name: "forms_watch_list",
 
       readOnly: true,
+      access: "read",
       description:
         "List the watches this project holds on a form: id, eventType, target topic, state, expireTime and any " +
         "errorType. " +
@@ -798,6 +813,7 @@ export function createFormsTools(
       name: "forms_watch_renew",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Extend a form watch by seven days from now (watches.renew). Also reactivates a SUSPENDED watch and clears " +
         "its errorType. " +
@@ -818,6 +834,7 @@ export function createFormsTools(
       name: "forms_watch_delete",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Delete a form watch so its Pub/Sub notifications stop. " + accountDescription(getAccounts),
       inputSchema: {
@@ -836,6 +853,7 @@ export function createFormsTools(
       name: "forms_list_responses",
 
       readOnly: true,
+      access: "read",
       description:
         "List a Google Form's responses with answers keyed by question title: responseId, " +
         "submitted time, respondentEmail (when collected) and answers. since filters to " +
@@ -883,6 +901,7 @@ export function createFormsTools(
       name: "forms_get_response",
 
       readOnly: true,
+      access: "read",
       description:
         "Read one response to a Google Form by response id (from forms_list_responses), with " +
         "answers keyed by question title. " +
