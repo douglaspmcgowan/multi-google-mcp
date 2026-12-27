@@ -257,6 +257,10 @@ You probably closed the browser tab too early, or denied permissions. Re-run `np
 
 ---
 
+## One operation from a shell
+
+`node dist/index.js call` lists the operations, `call <operation>` shows its input schema, and `call <operation> <json|->` runs it. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses.
+
 ## Compact and full tool sets
 
 `MULTI_GOOGLE_TOOLSET` picks what a chat loads: `compact` (the remote connector's default) or `full` (the local stdio default). To switch back, set it to `full`.
