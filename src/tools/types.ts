@@ -17,6 +17,11 @@ export interface ToolDef {
    */
   access: Access;
   inputSchema: any;
+  /**
+   * What the answer looks like, printed by `call <operation>`: one "path: type" line per field, "[]" for a list,
+   * "?" where it may be absent, "(text): ..." for a plain-text answer. test/output-shapes.test.ts checks it.
+   */
+  output?: string[];
   handler: (args: any) => Promise<ToolResult>;
 }
 

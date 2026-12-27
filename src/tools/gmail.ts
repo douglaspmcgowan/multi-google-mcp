@@ -697,6 +697,16 @@ const baseGmailTools: ToolDef[] = [
     readOnly: true,
     access: "read",
     description: `Search every configured account (or a subset) at once; results are grouped by account and one account failing does not fail the others. ${accountDescription()}`,
+    output: [
+      '{account}.results?[].id: string',
+      '{account}.results?[].thread_id: string',
+      '{account}.results?[].subject: string',
+      '{account}.results?[].from: string',
+      '{account}.results?[].to: string',
+      '{account}.results?[].date: string',
+      '{account}.results?[].snippet?: string',
+      '{account}.error?: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -714,6 +724,15 @@ const baseGmailTools: ToolDef[] = [
     readOnly: true,
     access: "read",
     description: `Search emails in a specific Google account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].subject: string',
+      '[].from: string',
+      '[].to: string',
+      '[].date: string',
+      '[].snippet?: string',
+      '(text): "No messages found." when nothing matches',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -764,6 +783,20 @@ const baseGmailTools: ToolDef[] = [
     readOnly: true,
     access: "read",
     description: `Read a specific email by ID. ${accountDescription()}`,
+    output: [
+      'id: string',
+      'subject: string',
+      'from: string',
+      'to: string',
+      'date: string',
+      'body: string',
+      'body_source: string',
+      'attachments?[].filename: string',
+      'attachments?[].mimeType: string',
+      'attachments?[].size: number',
+      'attachments?[].attachmentId: string',
+      'labels?[]: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {

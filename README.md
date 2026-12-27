@@ -259,7 +259,7 @@ You probably closed the browser tab too early, or denied permissions. Re-run `np
 
 ## One operation from a shell
 
-`node dist/index.js call` lists the operations, `call <operation>` shows its input schema, and `call <operation> <json|->` runs it. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses. It refuses every send, share and delete operation.
+`node dist/index.js call` lists the operations, `call <operation>` shows its input schema (and, for the common read operations, the answer's fields), and `call <operation> <json|->` runs it. For a read operation that lists things, `--fields id,subject` prints one tab-separated row per hit and `--all-accounts` runs it in every account: `call gmail_search --all-accounts --fields id,from,subject '{"query":"is:unread"}'`. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses. It refuses every send, share and delete operation.
 
 ## Compact and full tool sets
 
