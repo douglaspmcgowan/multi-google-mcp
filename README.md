@@ -259,7 +259,7 @@ You probably closed the browser tab too early, or denied permissions. Re-run `np
 
 ## One operation from a shell
 
-`node dist/index.js call` lists the operations, `call <operation>` shows its input schema, and `call <operation> <json|->` runs it. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses.
+`node dist/index.js call` lists the operations, `call <operation>` shows its input schema, and `call <operation> <json|->` runs it. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses. It refuses every send, share and delete operation.
 
 ## Compact and full tool sets
 

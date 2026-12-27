@@ -11,7 +11,8 @@
 import { text as readStream } from "node:stream/consumers";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createMcpServer } from "./server.js";
+import { allTools, createMcpServer } from "./server.js";
+import { RUN_TOOLS } from "./compact.js";
 
 export async function runCall(argv: string[], stdin: NodeJS.ReadableStream = process.stdin): Promise<{ text: string; code: number }> {
   process.env.MULTI_GOOGLE_TOOLSET = "full";
@@ -26,6 +27,10 @@ export async function runCall(argv: string[], stdin: NodeJS.ReadableStream = pro
     const tool = tools.find((t) => t.name === operation);
     if (!tool) return { text: `Unknown operation "${operation}". Run \`call\` with no name to list them.`, code: 2 };
     if (json === undefined) return { text: JSON.stringify(tool.inputSchema, null, 1), code: 0 };
+    // Sends, shares and deletes keep the separate approval their connector tool gets.
+    if (allTools.find((t) => t.name === operation)?.access === "send_share_delete") {
+      return { text: `Refused: ${operation} sends, shares or deletes. Use the connector's ${RUN_TOOLS.send_share_delete} tool. Nothing was done.`, code: 1 };
+    }
     const args = JSON.parse(json === "-" ? await readStream(stdin) : json);
     const result: any = await client.callTool({ name: operation, arguments: args }, undefined, { timeout: 30 * 60_000 });
     const text = result.content.map((c: any) => c.text ?? c.resource?.text ?? c.resource?.blob ?? c.data ?? "").join("\n");
