@@ -9,7 +9,8 @@
  *   node dist/index.js call <operation> <json|->  run it (- reads JSON from stdin)
  *
  * For a read operation that lists things, --fields a,b prints one tab-separated row
- * per hit, and --all-accounts runs it in every account (leave "account" out).
+ * per hit, and --all-accounts runs it in every account (leave "account" out); an account with
+ * no hits gets a "(no hits)" row.
  */
 import { text as readStream } from "node:stream/consumers";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -95,10 +96,13 @@ export async function runCall(argv: string[], stdin: NodeJS.ReadableStream = pro
       try {
         data = JSON.parse(text);
       } catch {
-        continue; // a plain-text answer here means nothing matched
+        data = undefined; // a plain-text answer here means nothing matched
       }
-      for (const row of (key ? data[key] : data) ?? []) lines.push([...lead, ...columns.map((c) => cell(row, c))].join("\t"));
-      if (data.nextPageToken) lines.push([...lead, `(more: page_token ${data.nextPageToken})`].join("\t"));
+      const rows: any[] = (data && (key ? data[key] : data)) ?? [];
+      for (const row of rows) lines.push([...lead, ...columns.map((c) => cell(row, c))].join("\t"));
+      if (data?.nextPageToken) lines.push([...lead, `(more: page_token ${data.nextPageToken})`].join("\t"));
+      // With --all-accounts, an account with no hits still gets its line, so it is not mistaken for one never asked.
+      if (allAccounts && rows.length === 0) lines.push([...lead, "(no hits)"].join("\t"));
     }
     return { text: lines.join("\n"), code: answers.some((a) => a.code) ? 1 : 0 };
   } finally {
