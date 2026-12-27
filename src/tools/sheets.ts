@@ -77,6 +77,11 @@ export function createSheetsTools(
         "Read cell values from a range. Reading a sheet this way returns every row — unlike a " +
         "plain-text Drive export of a spreadsheet, which silently truncates. " +
         `${accountDescription(getAccounts)}`,
+      output: [
+        'range: string',
+        'majorDimension: string',
+        'values?[][]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: { account, spreadsheet_id: spreadsheetId, range },

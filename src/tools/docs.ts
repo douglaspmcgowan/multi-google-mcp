@@ -857,6 +857,9 @@ export function createDocsTools(
         "docs_get_structure; use it to read content, and docs_get_structure when you need " +
         "indices. Without tab_id a multi-tab doc returns every tab, each introduced by a " +
         `'<!-- tab t.x: Title -->' line. ${accountDescription(getAccounts)}`,
+      output: [
+        '(text): string, the document as markdown',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {

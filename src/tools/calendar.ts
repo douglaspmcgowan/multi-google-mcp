@@ -312,6 +312,18 @@ export const calendarTools: ToolDef[] = [
     readOnly: true,
     access: "read",
     description: `List upcoming events from a Google Calendar account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].summary?: string',
+      '[].start?: string',
+      '[].end?: string',
+      '[].location?: string',
+      '[].description?: string',
+      '[].status?: string',
+      '[].organizer?: string',
+      '[].attendees?[].email?: string',
+      '[].attendees?[].response?: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -498,6 +510,12 @@ export const calendarTools: ToolDef[] = [
     readOnly: true,
     access: "read",
     description: `List all calendars in a Google account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].summary: string',
+      '[].primary: boolean',
+      '[].accessRole: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {

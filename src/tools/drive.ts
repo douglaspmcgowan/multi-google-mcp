@@ -100,6 +100,17 @@ export function createDriveTools(
       readOnly: true,
       access: "read",
       description: `Search files in a specific Google Drive account. ${accountDescription(getAccounts)}`,
+      output: [
+        '[].id: string',
+        '[].name: string',
+        '[].mimeType: string',
+        '[].description?: string',
+        '[].createdTime?: string',
+        '[].modifiedTime?: string',
+        '[].size?: string',
+        '[].webViewLink?: string',
+        '[].parents?[]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -131,6 +142,23 @@ export function createDriveTools(
         "modifiedTime, lastModifyingUser, webViewLink and path (the subfolder chain below the " +
         "given folder). recursive=true walks subfolders (up to max_folders). since takes a date " +
         `(YYYY-MM-DD, read as UTC midnight) or an ISO timestamp. ${accountDescription(getAccounts)}`,
+      output: [
+        'folderId: string',
+        'since: string',
+        'foldersVisited: number',
+        'truncatedFolders: boolean',
+        'count: number',
+        'totalMatched: number',
+        'files[].id: string',
+        'files[].name: string',
+        'files[].mimeType: string',
+        'files[].modifiedTime?: string',
+        'files[].lastModifyingUser?.displayName?: string',
+        'files[].lastModifyingUser?.emailAddress?: string',
+        'files[].webViewLink?: string',
+        'files[].parents?[]: string',
+        'files[].path: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -756,6 +784,21 @@ export function createDriveTools(
         "modifiedTime, size, starred, owners, webViewLink. Pass the returned nextPageToken back as " +
         "page_token for the next page. Works in shared drives. Use drive_search for queries and " +
         `drive_list_recent for changes since a date. ${accountDescription(getAccounts)}`,
+      output: [
+        'folderId: string',
+        'count: number',
+        'nextPageToken: string|null',
+        'files[].id: string',
+        'files[].name: string',
+        'files[].mimeType: string',
+        'files[].modifiedTime?: string',
+        'files[].size?: string',
+        'files[].starred?: boolean',
+        'files[].owners?[].displayName?: string',
+        'files[].owners?[].emailAddress?: string',
+        'files[].webViewLink?: string',
+        'files[].parents?[]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
