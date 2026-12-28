@@ -1,4 +1,5 @@
-import { OAuth2Client } from "google-auth-library";
+import crypto from "node:crypto";
+import { CodeChallengeMethod, OAuth2Client } from "google-auth-library";
 import http from "http";
 import { URL } from "url";
 import open from "open";
@@ -19,9 +20,43 @@ export interface OAuthFlowOptions {
   scopes?: string[];
   /** Never open a browser and never print the authorization URL; serve GET /start instead. */
   noOpen?: boolean;
+  /** Print the sign-in URL and read the failed redirect URL from hidden stdin (phone sign-in). */
+  paste?: boolean;
   loginHint?: string;
   /** Give up after this many seconds (default 300). */
   timeoutSeconds?: number;
+}
+
+export interface PkceSession {
+  state: string;
+  codeVerifier: string;
+  codeChallenge: string;
+}
+
+/** Fresh cryptographic state and PKCE (S256) pair for one OAuth authorization flow. */
+export function createPkceSession(): PkceSession {
+  const state = crypto.randomBytes(32).toString("base64url");
+  const codeVerifier = crypto.randomBytes(32).toString("base64url");
+  const codeChallenge = crypto.createHash("sha256").update(codeVerifier).digest("base64url");
+  return { state, codeVerifier, codeChallenge };
+}
+
+function timingSafeEqualString(a: string, b: string): boolean {
+  const ab = Buffer.from(a, "utf8");
+  const bb = Buffer.from(b, "utf8");
+  if (ab.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ab, bb);
+}
+
+function redactSecrets(message: string, secrets: string[]): string {
+  let out = message;
+  for (const s of secrets) {
+    if (!s) continue;
+    out = out.split(s).join("[redacted]");
+    const enc = encodeURIComponent(s);
+    if (enc !== s) out = out.split(enc).join("[redacted]");
+  }
+  return out;
 }
 
 /**
@@ -98,13 +133,202 @@ export function getAuthenticatedClient(accountName: string) {
  */
 export function buildAuthUrl(
   client: Pick<OAuth2Client, "generateAuthUrl">,
-  opts: { scopes: string[]; loginHint?: string }
+  opts: { scopes: string[]; loginHint?: string; state?: string; codeChallenge?: string }
 ): string {
   return client.generateAuthUrl({
     access_type: "offline",
     scope: opts.scopes,
     prompt: "consent", // force consent to always get refresh_token
     ...(opts.loginHint ? { login_hint: opts.loginHint } : {}),
+    ...(opts.state ? { state: opts.state } : {}),
+    ...(opts.codeChallenge
+      ? { code_challenge: opts.codeChallenge, code_challenge_method: CodeChallengeMethod.S256 }
+      : {}),
+  });
+}
+
+/**
+ * Validates a redirect URL from Google against REDIRECT_URI and the expected
+ * state (timing-safe), then returns the authorization code. Never echoes the
+ * pasted URL, state, or code in error messages. Pure.
+ */
+export function parseOAuthCallback(input: string, expectedState: string): string {
+  const raw = input.trim();
+  if (!raw) {
+    throw new Error("No callback URL provided.");
+  }
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`Invalid callback URL. Paste the full redirect address starting with ${REDIRECT_URI}`);
+  }
+  const expected = new URL(REDIRECT_URI);
+  if (url.origin !== expected.origin || url.pathname !== expected.pathname) {
+    throw new Error(`Callback URL does not match ${REDIRECT_URI}.`);
+  }
+  const state = url.searchParams.get("state");
+  if (!state || !expectedState || !timingSafeEqualString(state, expectedState)) {
+    throw new Error("OAuth state mismatch or missing state. Refusing authorization code.");
+  }
+  const error = url.searchParams.get("error");
+  if (error) {
+    const safeError = /^[a-z0-9_.-]{1,64}$/i.test(error) ? error : "unknown";
+    throw new Error(`OAuth error: ${safeError}`);
+  }
+  const code = url.searchParams.get("code");
+  if (!code || !code.trim()) {
+    throw new Error("No authorization code received.");
+  }
+  return code;
+}
+
+async function exchangeAuthCode(opts: {
+  client: Pick<OAuth2Client, "getToken">;
+  code: string;
+  codeVerifier: string;
+  callbackUrl: string;
+}): Promise<AccountTokens> {
+  try {
+    const { tokens } = await opts.client.getToken({
+      code: opts.code,
+      codeVerifier: opts.codeVerifier,
+      redirect_uri: REDIRECT_URI,
+    });
+    return tokens as AccountTokens;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(redactSecrets(msg, [opts.callbackUrl, opts.code, opts.codeVerifier]));
+  }
+}
+
+/**
+ * Verifies callbackUrl against expectedState and exchanges its one-time code
+ * using the PKCE codeVerifier. Redacts callbackUrl, code, and verifier from errors.
+ */
+export async function exchangeCallbackUrl(opts: {
+  client: Pick<OAuth2Client, "getToken">;
+  callbackUrl: string;
+  expectedState: string;
+  codeVerifier: string;
+}): Promise<AccountTokens> {
+  const code = parseOAuthCallback(opts.callbackUrl, opts.expectedState);
+  return exchangeAuthCode({
+    client: opts.client,
+    code,
+    codeVerifier: opts.codeVerifier,
+    callbackUrl: opts.callbackUrl,
+  });
+}
+
+export interface SecretReadStream extends NodeJS.ReadableStream {
+  isTTY?: boolean;
+  setRawMode?: (mode: boolean) => unknown;
+}
+
+/**
+ * Reads one line from input without echoing it to output (raw mode on a TTY,
+ * quiet line read on a pipe). Never logs or includes the received value in errors.
+ */
+export function readSecretLine(opts: {
+  prompt: string;
+  input?: SecretReadStream;
+  output?: { write: (chunk: string) => unknown };
+  signal?: AbortSignal;
+}): Promise<string> {
+  const input: SecretReadStream = opts.input ?? process.stdin;
+  const output = opts.output ?? process.stderr;
+  const useRaw = Boolean(input.isTTY && typeof input.setRawMode === "function");
+
+  if (opts.signal?.aborted) {
+    const reason = opts.signal.reason;
+    return Promise.reject(reason instanceof Error ? reason : new Error("Cancelled."));
+  }
+
+  output.write(opts.prompt);
+
+  return new Promise((resolve, reject) => {
+    let buf = "";
+    let settled = false;
+
+    const cleanup = () => {
+      input.removeListener("data", onData);
+      input.removeListener("end", onEnd);
+      input.removeListener("error", onError);
+      opts.signal?.removeEventListener("abort", onAbort);
+      if (useRaw) {
+        try {
+          input.setRawMode?.(false);
+        } catch {
+          /* stream already closed */
+        }
+      }
+      input.pause?.();
+    };
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (useRaw) output.write("\n");
+      if (err) reject(err);
+      else resolve(buf);
+    };
+
+    const onAbort = () => {
+      const reason = opts.signal?.reason;
+      finish(reason instanceof Error ? reason : new Error("Cancelled."));
+    };
+
+    const onError = (err: Error) => finish(err);
+    const onEnd = () => finish();
+
+    const onData = (chunk: Buffer | string) => {
+      const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      if (!useRaw) {
+        const nl = text.search(/[\r\n]/);
+        if (nl !== -1) {
+          buf += text.slice(0, nl);
+          finish();
+        } else {
+          buf += text;
+        }
+        return;
+      }
+      // Strip CSI escape sequences (including bracketed paste markers) in raw mode.
+      const cleaned = text.replace(/\x1b\[[0-9;?]*[A-Za-z~]/g, "");
+      for (const ch of cleaned) {
+        if (ch === "\r" || ch === "\n") {
+          finish();
+          return;
+        }
+        if (ch === "\u0003") {
+          finish(new Error("Cancelled."));
+          return;
+        }
+        if (ch === "\u0004") {
+          if (!buf) finish(new Error("Cancelled."));
+          else finish();
+          return;
+        }
+        if (ch === "\u007f" || ch === "\b") {
+          buf = buf.slice(0, -1);
+          continue;
+        }
+        if (ch >= " ") {
+          buf += ch;
+        }
+      }
+    };
+
+    if (useRaw) {
+      input.setRawMode?.(true);
+    }
+    input.on("data", onData);
+    input.on("end", onEnd);
+    input.on("error", onError);
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    input.resume?.();
   });
 }
 
@@ -148,17 +372,72 @@ export function grantedShortNames(scope: string | undefined | null): string[] {
   return (scope ?? "").trim().split(/\s+/).filter(Boolean).map(shortScopeName);
 }
 
+async function runPasteOAuthFlow(
+  accountLabel: string,
+  client: OAuth2Client,
+  authUrl: string,
+  pkce: PkceSession,
+  timeoutSeconds: number
+): Promise<string[]> {
+  console.log(`\n  Open this URL on your phone (or another device) to sign in:\n`);
+  console.log(`  ${authUrl}\n`);
+  console.log(`  After signing in, the browser will fail to open ${REDIRECT_URI}.`);
+  console.log(`  Copy that full address from the browser's address bar.`);
+  console.log(`  Never paste it into chat, a command line, or a logged transcript.\n`);
+
+  const abort = new AbortController();
+  const timer = setTimeout(
+    () => abort.abort(new Error(`OAuth flow timed out after ${timeoutSeconds} seconds`)),
+    timeoutSeconds * 1000
+  );
+  try {
+    const callbackUrl = await readSecretLine({
+      prompt: "  Paste the failed redirect URL (input hidden), then press Enter: ",
+      signal: abort.signal,
+    });
+    const tokens = await exchangeCallbackUrl({
+      client,
+      callbackUrl,
+      expectedState: pkce.state,
+      codeVerifier: pkce.codeVerifier,
+    });
+    const current = loadConfig();
+    current.accounts[accountLabel] = tokens;
+    saveConfig(current);
+    return grantedShortNames(tokens.scope);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
- * Runs the OAuth flow: opens browser (or serves /start), catches the callback,
- * stores tokens. Resolves with the short names of the scopes actually granted.
+ * Runs the OAuth flow with state + PKCE (S256): either opens a local browser
+ * (or serves /start) and catches the localhost callback, or in paste mode prints
+ * the sign-in URL and reads the failed redirect URL from hidden stdin without
+ * binding any port. Resolves with the short names of the scopes actually granted.
  */
 export async function runOAuthFlow(accountLabel: string, options: OAuthFlowOptions = {}): Promise<string[]> {
   const config = loadConfig();
   const client = createOAuth2Client(config.clientId, config.clientSecret);
   const noOpen = options.noOpen === true;
+  const paste = options.paste === true;
   const timeoutSeconds = options.timeoutSeconds ?? 300;
 
-  const authUrl = buildAuthUrl(client, { scopes: options.scopes ?? SCOPES, loginHint: options.loginHint });
+  if (paste && noOpen) {
+    throw new Error("--paste cannot be combined with --no-open (a phone cannot reach http://localhost:3847/start).");
+  }
+
+  const pkce = createPkceSession();
+  const authUrl = buildAuthUrl(client, {
+    scopes: options.scopes ?? SCOPES,
+    loginHint: options.loginHint,
+    state: pkce.state,
+    codeChallenge: pkce.codeChallenge,
+  });
+
+  if (paste) {
+    return runPasteOAuthFlow(accountLabel, client, authUrl, pkce, timeoutSeconds);
+  }
 
   return new Promise((resolve, reject) => {
     const server = http.createServer(async (req, res) => {
@@ -171,28 +450,27 @@ export async function runOAuthFlow(accountLabel: string, options: OAuthFlowOptio
           return;
         }
 
-        const code = url.searchParams.get("code");
-        const error = url.searchParams.get("error");
-
-        if (error) {
-          res.writeHead(400);
-          res.end(`Authorization failed: ${error}`);
+        const callbackUrl = url.toString();
+        let code: string;
+        try {
+          code = parseOAuthCallback(callbackUrl, pkce.state);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Invalid callback";
+          res.writeHead(400, { "Content-Type": "text/plain" });
+          res.end(msg);
           server.close();
-          reject(new Error(`OAuth error: ${error}`));
+          reject(err);
           return;
         }
 
-        if (!code) {
-          res.writeHead(400);
-          res.end("No authorization code received");
-          server.close();
-          reject(new Error("No auth code"));
-          return;
-        }
-
-        const { tokens } = await client.getToken(code);
+        const tokens = await exchangeAuthCode({
+          client,
+          code,
+          codeVerifier: pkce.codeVerifier,
+          callbackUrl,
+        });
         const current = loadConfig();
-        current.accounts[accountLabel] = tokens as AccountTokens;
+        current.accounts[accountLabel] = tokens;
         saveConfig(current);
 
         res.writeHead(200, { "Content-Type": "text/html" });
@@ -206,7 +484,7 @@ export async function runOAuthFlow(accountLabel: string, options: OAuthFlowOptio
         `);
 
         server.close();
-        resolve(grantedShortNames((tokens as AccountTokens).scope));
+        resolve(grantedShortNames(tokens.scope));
       } catch (err) {
         res.writeHead(500);
         res.end("Internal error");

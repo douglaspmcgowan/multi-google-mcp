@@ -73,6 +73,7 @@ Every tool takes an `account` parameter so Claude knows which Google account to 
 - `--read-only` request the read-only scopes and write `config.readonly.json` (created on first use, with the OAuth client id and secret copied in from the normal config, never printed). It refuses to write into the normal `config.json`. `include_granted_scopes` is never sent, so a read-only grant does not inherit earlier write scopes.
 - `--config <path>` use another config file (same as `MULTI_GOOGLE_CONFIG`)
 - `--no-open` do not open a browser and do not print the authorization URL; print `Visit http://localhost:3847/start` instead, which redirects to Google. For an agent-driven browser.
+- `--paste` finish sign-in from a phone or another device without binding port 3847: print the sign-in URL, wait for the user to paste the failed `http://localhost:3847/callback?...` address into hidden (no-echo) stdin, verify `state` and PKCE (`S256`), and exchange it. Never pass the callback URL as a CLI flag (`--callback-url`, `--callback`, `--code`, `--redirect-url` are refused) and never paste it into chat or a logged transcript. Cannot be combined with `--no-open`.
 - `--login-hint <email>` preselect the Google account
 - `--timeout-seconds <n>` give up after n seconds (default 300) and exit 1
 - `--list-accounts-scopes` print each account and its granted scope short names (never a token)
@@ -207,6 +208,12 @@ npm run add-account
 Give it a new label, click through the Google sign-in, and restart Claude Code. You can connect as many accounts as you want.
 
 > **Don't forget:** before the new account can sign in, you need to add its email address to the **Test users** list in the OAuth consent screen of your Google Cloud project. Otherwise Google will block the sign-in with a "this app hasn't completed verification" error.
+
+### Finishing sign-in from a phone
+
+Run `npm run add-account -- --account <label> --paste` in a local terminal (or have a non-logging secret form field pipe directly into its stdin). It generates a fresh `state` and PKCE (`S256`) pair, prints the Google sign-in URL without opening a browser or binding port 3847, and waits on a hidden (no-echo) stdin prompt. Open the URL on the phone, sign in, copy the address of the `http://localhost:3847/callback?...` page that fails to load, and paste it into the hidden prompt (never into chat, a command line, or a logged transcript). The tool validates `state` (timing-safe) and the exact redirect URI, exchanges the code with the PKCE verifier, never echoes or logs the pasted address or code, and saves the token.
+
+*Channel note:* This repo has no Mission Control backend; the implemented channel is hidden (no-echo) stdin. If Mission Control does not already expose a secret, non-logged form field that pipes straight into `npm run add-account -- --account <label> --paste` stdin, the smallest addition there is one HTTPS `POST` password field that forwards the value directly to the subprocess's stdin without storing or logging it.
 
 ---
 

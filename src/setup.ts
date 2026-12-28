@@ -19,7 +19,10 @@ import { runOAuthFlow } from "./auth.js";
 // Created on first use so importing this module (tests) opens no stdin handle.
 let rlInstance: readline.Interface | undefined;
 const rl = {
-  close: () => rlInstance?.close(),
+  close: () => {
+    rlInstance?.close();
+    rlInstance = undefined;
+  },
 };
 const ask = (q: string): Promise<string> => {
   rlInstance ??= readline.createInterface({ input: process.stdin, output: process.stdout });
@@ -143,6 +146,7 @@ export interface SetupArgs {
   readOnly: boolean;
   config?: string;
   noOpen: boolean;
+  paste: boolean;
   loginHint?: string;
   timeoutSeconds: number;
   listAccountsScopes: boolean;
@@ -150,9 +154,24 @@ export interface SetupArgs {
   addAccount: boolean;
 }
 
-/** Parses the setup CLI. Pure; throws on a bad --timeout-seconds. */
+const FORBIDDEN_SECRET_FLAGS = ["--callback-url", "--callback", "--code", "--redirect-url"];
+
+/** Parses the setup CLI. Pure; throws on bad --timeout-seconds, forbidden secret flags, or --paste + --no-open. */
 export function parseSetupArgs(argv: string[]): SetupArgs {
   const args = argv.slice(2);
+  for (const flag of FORBIDDEN_SECRET_FLAGS) {
+    if (args.some((a) => a === flag || a.startsWith(`${flag}=`))) {
+      throw new Error(
+        `Do not pass ${flag} on the command line (it is recorded in shell history and logs). ` +
+          `Use --paste and enter the failed redirect URL at the hidden prompt.`
+      );
+    }
+  }
+  const paste = args.includes("--paste");
+  const noOpen = args.includes("--no-open");
+  if (paste && noOpen) {
+    throw new Error("--paste cannot be combined with --no-open (a phone cannot reach http://localhost:3847/start).");
+  }
   const t = flagValue(args, "--timeout-seconds");
   const timeoutSeconds = t === undefined ? 300 : Number(t);
   if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
@@ -162,7 +181,8 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
     account: args.includes("--add-account") ? accountFromArgs(argv) : undefined,
     readOnly: args.includes("--read-only"),
     config: flagValue(args, "--config"),
-    noOpen: args.includes("--no-open"),
+    noOpen,
+    paste,
     loginHint: flagValue(args, "--login-hint"),
     timeoutSeconds,
     listAccountsScopes: args.includes("--list-accounts-scopes"),
@@ -205,9 +225,13 @@ async function addAccount(): Promise<void> {
 
   console.log(`\n  Connecting account "${label}"...`);
   const args = parseSetupArgs(process.argv);
+  if (args.paste) {
+    rl.close();
+  }
   const granted = await runOAuthFlow(label, {
     scopes: scopesForRun(args.readOnly, config),
     noOpen: args.noOpen,
+    paste: args.paste,
     loginHint: args.loginHint,
     timeoutSeconds: args.timeoutSeconds,
   });
@@ -266,6 +290,7 @@ async function reauthAccount(label: string, args: SetupArgs): Promise<void> {
   const granted = await runOAuthFlow(label, {
     scopes,
     noOpen: args.noOpen,
+    paste: args.paste,
     loginHint: args.loginHint,
     timeoutSeconds: args.timeoutSeconds,
   });
