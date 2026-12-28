@@ -26,7 +26,7 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 /** Accepts "spaces/AAA", "AAA", or a chat.google.com room URL. */
@@ -1126,7 +1126,7 @@ export function createChatTools(
               summary.push(JSON.parse((one.content[0] as { text: string }).text));
               resources.push(one.content[1]);
             }
-            return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }, ...resources] };
+            return { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...resources] };
           }
           const destDir = args.dest_dir;
           mkdirSync(destDir, { recursive: true });

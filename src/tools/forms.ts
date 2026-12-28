@@ -30,7 +30,7 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 export interface FormQuestion {
