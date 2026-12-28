@@ -221,6 +221,13 @@ test("scope refusal: calendar-level tools need the full scope, event tools accep
   assert.equal((await eventsOnly.call("calendar_get_event", { event_id: "e1" })).id, "e1");
   const none = build(() => ["https://www.googleapis.com/auth/drive"]);
   await assert.rejects(() => none.call("calendar_get_event", { event_id: "e1" }), ScopeError);
+  const readonly = build(() => ["https://www.googleapis.com/auth/calendar.readonly"]);
+  for (const [name, args] of [["get_event", { event_id: "e1" }], ["search_events", { query: "x" }], ["list_instances", { event_id: "e1" }], ["list_colors", {}], ["get_settings", {}]] as const) {
+    await assert.doesNotReject(() => readonly.call(`calendar_${name}`, args), name);
+  }
+  await assert.rejects(() => readonly.call("calendar_list_acl", {}), ScopeError);
+  await assert.rejects(() => readonly.call("calendar_quick_add", { text: "x" }), ScopeError);
+  await assert.rejects(() => readonly.call("calendar_move_event", { event_id: "e1", destination: "c2" }), ScopeError);
   const full = build(() => [FULL]);
   assert.ok(await full.call("calendar_list_acl", {}));
 });
