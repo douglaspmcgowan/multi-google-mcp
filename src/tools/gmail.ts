@@ -726,6 +726,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Search emails in a specific Google account. ${accountDescription()}`,
     output: [
       '[].id: string',
+      '[].thread_id: string',
       '[].subject: string',
       '[].from: string',
       '[].to: string',
@@ -766,6 +767,7 @@ const baseGmailTools: ToolDef[] = [
           const get = (name: string) => headers.find((h) => h.name === name)?.value || "";
           return {
             id: msg.id,
+            thread_id: full.data.threadId ?? msg.threadId,
             subject: get("Subject"),
             from: get("From"),
             to: get("To"),
@@ -785,6 +787,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Read a specific email by ID. ${accountDescription()}`,
     output: [
       'id: string',
+      'thread_id?: string',
       'subject: string',
       'from: string',
       'to: string',
@@ -835,6 +838,7 @@ const baseGmailTools: ToolDef[] = [
 
       const email = {
         id: res.data.id,
+        thread_id: res.data.threadId,
         subject: get("Subject"),
         from: get("From"),
         to: get("To"),
