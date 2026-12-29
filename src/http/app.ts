@@ -6,13 +6,14 @@ import { rateLimit } from "express-rate-limit";
 import { OAuth2Client } from "google-auth-library";
 import { pipeline } from "node:stream/promises";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { createOAuthMetadata, mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { metadataHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/metadata.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpServer } from "../server.js";
 import { setConfigBackend, type ConfigBackend } from "../config.js";
 import { configureDriveDownloadLinks, takeDriveDownloadLink } from "../tools/drive-transfer.js";
 import { EncryptedStore } from "./store.js";
-import { BINDING_COOKIE, BINDING_COOKIE_OPTIONS, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
+import { BINDING_COOKIE, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
 
 /** A verified ID token: who signed in, whether Google verified the address, and the nonce it echoes. */
 export interface VerifiedIdentity extends GoogleIdentity {
@@ -111,7 +112,9 @@ export interface ConnectorAppOptions {
 
 export function createConnectorApp(opts: ConnectorAppOptions) {
   const base = new URL(opts.publicBaseUrl.replace(/\/+$/, "") + "/");
-  const driveDownloadPath = new URL("drive-transfer/download/:token", base).pathname;
+  // A public URL with a path (https://host/family) is a second connector on one host. Tailscale strips that path
+  // before it proxies, so routes here never carry it; every URL handed to a client must.
+  const publicPath = base.pathname.replace(/\/$/, "");
   configureDriveDownloadLinks(opts.publicBaseUrl);
   const issuer = new URL(base.origin + base.pathname.replace(/\/$/, ""));
   const resourceUrl = new URL("mcp", base);
@@ -130,6 +133,15 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
   // every rate limiter here keys on, that client IP; a non-loopback peer's X-Forwarded-For is ignored.
   app.set("trust proxy", "loopback");
 
+  if (publicPath) {
+    // The SDK builds each endpoint from the host alone, which would send sign-ins to the connector at the root.
+    const metadata = createOAuthMetadata({ provider, issuerUrl: issuer, scopesSupported: [] });
+    for (const k of ["authorization_endpoint", "token_endpoint", "registration_endpoint", "revocation_endpoint"] as const) {
+      const at = metadata[k];
+      if (at) metadata[k] = new URL(publicPath + new URL(at).pathname, base).href;
+    }
+    app.use([`/.well-known/oauth-authorization-server${publicPath}`, "/.well-known/oauth-authorization-server"], metadataHandler(metadata));
+  }
   app.use(
     mcpAuthRouter({
       provider,
@@ -172,7 +184,7 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
     if (!provider.bindingMatches(peeked, cookieOf(req))) return unbound(res);
     const p = provider.takePending(id);
     if (!p) return expired(res);
-    res.clearCookie(BINDING_COOKIE, BINDING_COOKIE_OPTIONS);
+    res.clearCookie(BINDING_COOKIE, provider.cookieOptions);
     const back = (params: Record<string, string>) => {
       const u = new URL(p.redirectUri);
       for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);
@@ -227,7 +239,7 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
   });
 
   // Possession of this capability authorizes one streamed file read; never log its URL or token.
-  app.all(driveDownloadPath, async (req: Request, res: Response) => {
+  app.all("/drive-transfer/download/:token", async (req: Request, res: Response) => {
     if (req.method !== "GET") return void res.status(405).set("Allow", "GET").type("text/plain").send("Use GET.");
     try {
       const transfer = await takeDriveDownloadLink(String(req.params.token ?? ""));

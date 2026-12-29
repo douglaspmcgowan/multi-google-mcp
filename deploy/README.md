@@ -55,6 +55,36 @@ The first is a preview. Then sign out or reboot, so no running program still hol
 & 'C:\Program Files\PowerShell\7\pwsh.exe' -NoProfile -NonInteractive -File 'C:\Users\dougl\multi-google-mcp\deploy\systematicchaos\Move-StoreKey.ps1' -Undo -Execute
 ```
 
+## A second connector
+
+The family connector (installed 2026-12-29) runs beside the main one on the same host, with its own accounts:
+
+| | Main | Family |
+|---|---|---|
+| Address | `https://<node>.<tailnet>.ts.net/mcp` | `https://<node>.<tailnet>.ts.net/family/mcp` |
+| Task, port | `multi-google-connector`, 47887 | `multi-google-connector-family`, 47888 |
+| Code | `%USERPROFILE%\multi-google-mcp` | `%USERPROFILE%\multi-google-mcp-family` |
+| Config, store, key, logs | `%USERPROFILE%\.config\multi-google-mcp` | `%USERPROFILE%\.config\multi-google-mcp-family` |
+| Who may sign in | `ALLOWED_EMAILS` | the installer's `-AllowedEmails` |
+
+It has a path and not a port because claude.ai [connects only on port 443](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp). A token from one connector is refused by the other: each has its own store.
+
+1. Install or update it:
+   ```powershell
+   & 'C:\Users\dougl\multi-google-mcp-family\deploy\systematicchaos\Install-ConnectorHost.ps1' -PublicPath /family -Port 47888 -ConfigDir 'C:\Users\dougl\.config\multi-google-mcp-family' -AllowedEmails 'douglaspmcgowan@gmail.com' -LogonMode Interactive
+   ```
+   `-LogonMode Interactive` needs no elevated shell, and the connector then runs only while you are signed in to Windows. Leave it out in an elevated PowerShell to have it start after a reboot with no one signed in, as the main one does.
+2. Add `https://<node>.<tailnet>.ts.net/family/oauth/google/callback` to the sign-in client's redirect URIs (step 5 above). Until then Google answers `redirect_uri_mismatch`.
+3. Add the connector in claude.ai (step 6 above) with the family address.
+
+`clients:*`, `store:migrate` and `add-account` act on the family connector when both variables name its files:
+
+```powershell
+$env:MULTI_GOOGLE_CONFIG = "$env:USERPROFILE\.config\multi-google-mcp-family\config.json"; $env:MULTI_GOOGLE_STORE = "$env:USERPROFILE\.config\multi-google-mcp-family\store.enc"; npm --prefix "$env:USERPROFILE\multi-google-mcp-family" run clients:list
+```
+
+Remove it: `Uninstall-ConnectorHost.ps1 -PublicPath /family -Port 47888`.
+
 ## Clients
 
 | Command | Effect |

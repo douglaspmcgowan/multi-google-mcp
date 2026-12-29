@@ -1,15 +1,29 @@
 #Requires -Version 7
 <#
-  Funnel helpers shared by the installer, the start wrapper and the uninstaller. They touch only the
-  https:443 "/" mount and only while it proxies to this connector's loopback port, so any other serve or
-  funnel configuration on the node is left alone. Removal uses `tailscale funnel --https=443 --set-path=/ off`,
-  which deletes that one handler (tailscale cmd/tailscale/cli/serve_v2.go removeWebServe).
+  Funnel helpers shared by the installer, the start wrapper and the uninstaller. They touch only one connector's own
+  https:443 mounts, and only while those proxy to its loopback port, so any other serve or funnel configuration on the
+  node is left alone. Removal uses `tailscale funnel --https=443 --set-path=<mount> off`, which deletes that one
+  handler (tailscale cmd/tailscale/cli/serve_v2.go removeWebServe).
+  -PublicPath '' is the connector at "/"; a path such as '/family' is a second connector on the same host.
 #>
 
 function Get-ConnectorTarget([int]$Port) { "http://127.0.0.1:$Port" }
 
-function Get-FunnelRootProxy {
-  <# The proxy target of the https:443 "/" handler on this node, or $null. #>
+function Get-ConnectorMounts([int]$Port, [string]$PublicPath) {
+  <# Mount -> proxy target. Tailscale strips the mount from the request, so a target that needs it repeats it. The two
+     discovery documents of a connector under a path live at the host's root (RFC 8414 3.1, RFC 9728 3.1). #>
+  $target = Get-ConnectorTarget $Port
+  if (-not $PublicPath) { return [ordered]@{ '/' = $target } }
+  $mounts = [ordered]@{}
+  foreach ($doc in 'oauth-protected-resource', 'oauth-authorization-server') {
+    $mounts["/.well-known/$doc$PublicPath"] = "$target/.well-known/$doc$PublicPath"
+  }
+  $mounts[$PublicPath] = $target
+  $mounts
+}
+
+function Get-FunnelProxy([string]$Mount = '/') {
+  <# The proxy target of one https:443 handler on this node, or $null. #>
   $json = tailscale serve status --json 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $json) { return $null }
   $cfg = $json | ConvertFrom-Json -AsHashtable
@@ -17,28 +31,37 @@ function Get-FunnelRootProxy {
   foreach ($hp in $cfg.Web.Keys) {
     if ($hp -notmatch ':443$') { continue }
     $handlers = $cfg.Web[$hp].Handlers
-    if ($handlers -and $handlers.ContainsKey('/')) { return [string]$handlers['/'].Proxy }
+    if ($handlers -and $handlers.ContainsKey($Mount)) { return [string]$handlers[$Mount].Proxy }
   }
   return $null
 }
 
-function Enable-ConnectorFunnel([int]$Port) {
-  <# Publishes 127.0.0.1:<Port> on https:443 "/". Refuses when "/" already serves something else. #>
-  $current = Get-FunnelRootProxy
-  $target = Get-ConnectorTarget $Port
-  if ($current -and $current.TrimEnd('/') -ne $target) {
-    throw "https:443 / already serves $current; not replacing it. Remove that mount or pick another node."
+function Enable-ConnectorFunnel([int]$Port, [string]$PublicPath) {
+  <# Publishes 127.0.0.1:<Port> on https:443. Refuses when a mount it needs already serves something else. #>
+  $mounts = Get-ConnectorMounts $Port $PublicPath
+  foreach ($m in $mounts.Keys) {
+    $current = Get-FunnelProxy $m
+    if ($current -and $current.TrimEnd('/') -ne $mounts[$m]) {
+      throw "https:443 $m already serves $current; not replacing it. Remove that mount or pick another node."
+    }
   }
-  tailscale funnel --bg --https=443 --set-path=/ $target | Out-Null
-  if ($LASTEXITCODE -ne 0) { throw 'tailscale funnel failed. Enable Funnel for this node in the Tailscale admin console (deploy/README.md step 1).' }
+  foreach ($m in $mounts.Keys) {
+    tailscale funnel --bg --https=443 --set-path=$m $mounts[$m] | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'tailscale funnel failed. Enable Funnel for this node in the Tailscale admin console (deploy/README.md step 1).' }
+  }
 }
 
-function Disable-ConnectorFunnel([int]$Port) {
-  <# Removes the https:443 "/" mount only when it proxies to this connector's port. Returns $true when removed. #>
-  $current = Get-FunnelRootProxy
-  if (-not $current -or $current.TrimEnd('/') -ne (Get-ConnectorTarget $Port)) { return $false }
-  tailscale funnel --https=443 --set-path=/ off | Out-Null
-  return ($LASTEXITCODE -eq 0)
+function Disable-ConnectorFunnel([int]$Port, [string]$PublicPath) {
+  <# Removes this connector's https:443 mounts, each only while it proxies to its port. Returns $true when one was removed. #>
+  $removed = $false
+  $mounts = Get-ConnectorMounts $Port $PublicPath
+  foreach ($m in $mounts.Keys) {
+    $current = Get-FunnelProxy $m
+    if (-not $current -or $current.TrimEnd('/') -ne $mounts[$m]) { continue }
+    tailscale funnel --https=443 --set-path=$m off | Out-Null
+    if ($LASTEXITCODE -eq 0) { $removed = $true }
+  }
+  return $removed
 }
 
 # A stopped task can leave its node running and holding the port, so no new one can start. Ends that node, and
@@ -59,4 +82,4 @@ function Stop-LeftoverConnector([int]$Port, [string]$Log) {
   } catch { "could not end the leftover connector (pid $holder): $($_.Exception.Message)" }
 }
 
-Export-ModuleMember -Function Stop-LeftoverConnector, Get-FunnelRootProxy, Enable-ConnectorFunnel, Disable-ConnectorFunnel
+Export-ModuleMember -Function Stop-LeftoverConnector, Get-FunnelProxy, Enable-ConnectorFunnel, Disable-ConnectorFunnel

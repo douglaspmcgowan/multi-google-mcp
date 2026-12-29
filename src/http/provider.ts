@@ -86,7 +86,7 @@ export const BINDING_COOKIE = "mg_auth";
  * Google's form_post callback is a cross-site top-level POST from accounts.google.com, which SameSite=Lax
  * cookies are not sent with. SameSite=None requires Secure. State and nonce are single-use, so CSRF stays closed.
  */
-export const BINDING_COOKIE_OPTIONS = { httpOnly: true, secure: true, sameSite: "none" as const, path: "/" };
+export const BINDING_COOKIE_OPTIONS = { httpOnly: true, secure: true, sameSite: "none" as const };
 
 /** True when the client has live (unexpired) access or refresh tokens. Pure. */
 export function clientHasLiveTokens(s: StoreState, clientId: string, now: number): boolean {
@@ -135,8 +135,11 @@ const rand = () => crypto.randomBytes(32).toString("base64url");
 export class ConnectorOAuthProvider implements OAuthServerProvider {
   readonly pending = new Map<string, PendingAuthorization>();
   private readonly now: () => number;
+  /** Scoped to this connector's path, so a sign-in on one connector never replaces the other's cookie on the same host. */
+  readonly cookieOptions: typeof BINDING_COOKIE_OPTIONS & { path: string };
 
   constructor(private readonly opts: ProviderOptions) {
+    this.cookieOptions = { ...BINDING_COOKIE_OPTIONS, path: new URL(".", opts.resourceUrl).pathname };
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -190,6 +193,13 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     return mine.href;
   }
 
+  /** The resource for tokens issued from a stored grant. A grant made for another connector is refused, whatever the request names. */
+  private grantResource(granted: string | undefined, requested: URL | undefined): string {
+    const mine = this.opts.resourceUrl.href;
+    if (granted && granted !== mine) throw new InvalidGrantError("Grant was not issued for this server");
+    return this.checkResource(requested) ?? mine;
+  }
+
   isEmailAllowed(email: string): boolean {
     return this.opts.allowedEmails.has(email.trim().toLowerCase());
   }
@@ -199,7 +209,8 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
    * sets the browser-binding cookie, and shows a consent page naming the client and its redirect host.
    */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
-    const resource = this.checkResource(params.resource);
+    // A client that names no resource still gets tokens bound to this connector.
+    const resource = this.checkResource(params.resource) ?? this.opts.resourceUrl.href;
     const stored = this.opts.store.data.clients[client.client_id];
     if (!stored?.approved_at) return void this.pendingClientPage(stored ?? (client as StoredClient), res);
     this.sweepPending();
@@ -219,7 +230,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     });
     const host = new URL(params.redirectUri).host;
     const name = escapeHtml(typeof client.client_name === "string" ? client.client_name : "An MCP client");
-    res.cookie(BINDING_COOKIE, binding, { ...BINDING_COOKIE_OPTIONS, maxAge: PENDING_TTL_MS });
+    res.cookie(BINDING_COOKIE, binding, { ...this.cookieOptions, maxAge: PENDING_TTL_MS });
     page(res, 200)
       .set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'")
       .send(
@@ -230,7 +241,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
           (host.startsWith("localhost") || host.startsWith("127.0.0.1")
             ? `<p><strong>Warning:</strong> this is a local address. Continue only if you started this sign-in yourself.</p>`
             : "") +
-          `<form method="post" action="/oauth/google/start"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
+          `<form method="post" action="${escapeHtml(new URL("oauth/google/start", this.opts.resourceUrl).pathname)}"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
           `<button type="submit">Sign in with Google</button></form></body></html>`
       );
   }
@@ -299,6 +310,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     if (!rec || rec.clientId !== client.client_id || rec.expiresAt <= this.now()) {
       throw new InvalidGrantError("Invalid or expired authorization code");
     }
+    this.grantResource(rec.resource, undefined);
     return rec;
   }
 
@@ -318,7 +330,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     // Single use: consumed before any further check can fail.
     this.opts.store.update((s) => delete s.codes[sha256(code)]);
     if (redirectUri !== undefined && redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch");
-    const res = resource ? this.checkResource(resource) : rec.resource;
+    const res = this.grantResource(rec.resource, resource);
     if (!this.isEmailAllowed(rec.email)) throw new InvalidGrantError("Account no longer allowed");
     return this.issueTokens(client.client_id, rec.email, rec.scopes, res, crypto.randomUUID());
   }
@@ -374,7 +386,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       const meta = [...Object.values(s.refreshTokens), ...Object.values(s.accessTokens)].find((t) => t.family === used.family);
       if (!meta) throw new InvalidGrantError("Refresh token already used");
       if (scopes && scopes.some((x) => !meta.scopes.includes(x))) throw new InvalidGrantError("Requested scope exceeds grant");
-      const gres = resource ? this.checkResource(resource) : meta.resource;
+      const gres = this.grantResource(meta.resource, resource);
       if (!this.isEmailAllowed(meta.email)) {
         this.revokeFamily(used.family);
         throw new InvalidGrantError("Account no longer allowed");
@@ -386,7 +398,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError("Invalid or expired refresh token");
     }
     if (scopes && scopes.some((x) => !rec.scopes.includes(x))) throw new InvalidGrantError("Requested scope exceeds grant");
-    const res = resource ? this.checkResource(resource) : rec.resource;
+    const res = this.grantResource(rec.resource, resource);
     this.opts.store.update((st) => {
       delete st.refreshTokens[h];
       st.usedRefreshTokens[h] = { family: rec.family, expiresAt: rec.expiresAt, usedAt: this.now(), clientId: rec.clientId };
