@@ -9,6 +9,7 @@
     "add-account": "tsx src/setup.ts --add-account",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
+    "pretest": "npm run build",
     "test": "tsx --test test/**/*.test.ts",
     "live:check": "tsx test/live-check.ts",
     "start:http": "node dist/index.js --http",
