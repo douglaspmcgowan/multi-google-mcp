@@ -16,13 +16,19 @@
      one instance at a time; restart every minute on failure; no time limit. Starts it. Start-Connector.ps1 turns the Funnel mount on only once
      node listens, and off whenever node exits.
   5. Prints the connector URL to paste into claude.ai Settings > Connectors.
+  A second connector on the same node (deploy/README.md, A second connector) passes -PublicPath, -ConfigDir, -Port and
+  -AllowedEmails. It gets its own store and key file in -ConfigDir and its own task, and changes no User variable:
+  the first connector reads those.
   No password, autologon or stored credential is used or written.
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
   [string]$RepoPath = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
   [int]$Port = 47887,
-  [string]$TaskName = 'multi-google-connector',
+  [ValidatePattern('^(/[a-z0-9-]+)?$')][string]$PublicPath = '',
+  [string]$ConfigDir,
+  [string]$AllowedEmails,
+  [string]$TaskName = ('multi-google-connector' + $PublicPath.Replace('/', '-')),
   # Public id (not a secret) of the Google Web application client that signs connector users in.
   [string]$SignInClientId = '307531147351-smh5oaqjhbsf64pmrc2ko4gjanno49bf.apps.googleusercontent.com'
 )
@@ -40,10 +46,16 @@ foreach ($cmd in 'node', 'npm', 'tailscale') {
   if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { throw "$cmd is not on PATH." }
 }
 $userEnvNames = (Get-Item 'HKCU:\Environment').GetValueNames()
-if ($userEnvNames -notcontains 'MULTI_GOOGLE_STORE_KEY' -and -not (Test-Path -LiteralPath (Get-StoreKeyPath) -PathType Leaf)) {
+if ($PublicPath) {
+  if (-not $ConfigDir -or -not $AllowedEmails -or -not $PSBoundParameters.ContainsKey('Port')) { throw '-PublicPath also needs -ConfigDir, -AllowedEmails and -Port.' }
+  if (-not (Test-Path -LiteralPath (Join-Path $ConfigDir 'config.json') -PathType Leaf)) { throw "No config.json in $ConfigDir. Sign the accounts in first." }
+  foreach ($name in 'MULTI_GOOGLE_PUBLIC_BASE_URL', 'MULTI_GOOGLE_SIGNIN_CLIENT_ID') {
+    if ($userEnvNames -notcontains $name) { throw "$name is not in the User environment. Install the first connector before a second one." }
+  }
+} elseif ($userEnvNames -notcontains 'MULTI_GOOGLE_STORE_KEY' -and -not (Test-Path -LiteralPath (Get-StoreKeyPath) -PathType Leaf)) {
   throw "No store key: neither $(Get-StoreKeyPath) nor MULTI_GOOGLE_STORE_KEY in the User environment. Run 'npm run store:keygen' then 'npm run store:migrate' in $RepoPath first."
 }
-if ($userEnvNames -notcontains 'ALLOWED_EMAILS') {
+if (-not $PublicPath -and $userEnvNames -notcontains 'ALLOWED_EMAILS') {
   Write-Warning "ALLOWED_EMAILS is not set in the User environment: the connector will refuse every sign-in until it is (see deploy/README.md)."
 }
 
@@ -52,7 +64,7 @@ $dnsName = ([string]$status.Self.DNSName).TrimEnd('.')
 if (-not $dnsName) { throw 'Could not read this node''s Tailscale DNS name (is Tailscale logged in?).' }
 $publicBaseUrl = "https://$dnsName"
 
-$rootProxy = Get-FunnelRootProxy
+$rootProxy = if (-not $PublicPath) { Get-FunnelProxy }
 $legacyTarget = 'http://127.0.0.1:8787'
 if ($rootProxy -and $rootProxy.TrimEnd('/') -notin @("http://127.0.0.1:$Port", $legacyTarget)) {
   throw "https:443 / already serves $rootProxy; not replacing it."
@@ -68,14 +80,14 @@ if ($PSCmdlet.ShouldProcess($RepoPath, 'npm ci; npm run build')) {
   } finally { Pop-Location }
 }
 
-if ($PSCmdlet.ShouldProcess('User environment', "Set MULTI_GOOGLE_PUBLIC_BASE_URL=$publicBaseUrl, MULTI_GOOGLE_PORT=$Port, MULTI_GOOGLE_SIGNIN_CLIENT_ID=$SignInClientId")) {
+if (-not $PublicPath -and $PSCmdlet.ShouldProcess('User environment', "Set MULTI_GOOGLE_PUBLIC_BASE_URL=$publicBaseUrl, MULTI_GOOGLE_PORT=$Port, MULTI_GOOGLE_SIGNIN_CLIENT_ID=$SignInClientId")) {
   [Environment]::SetEnvironmentVariable('MULTI_GOOGLE_PUBLIC_BASE_URL', $publicBaseUrl, 'User')
   [Environment]::SetEnvironmentVariable('MULTI_GOOGLE_PORT', [string]$Port, 'User')
   [Environment]::SetEnvironmentVariable('MULTI_GOOGLE_SIGNIN_CLIENT_ID', $SignInClientId, 'User')
 }
 
 # Previous version wrote generic PORT / PUBLIC_BASE_URL. Remove them only if they still hold its values.
-$legacy = @{ PORT = '8787'; PUBLIC_BASE_URL = $publicBaseUrl }
+$legacy = if ($PublicPath) { @{} } else { @{ PORT = '8787'; PUBLIC_BASE_URL = $publicBaseUrl } }
 foreach ($name in $legacy.Keys) {
   $value = [Environment]::GetEnvironmentVariable($name, 'User')
   if ($null -ne $value -and $value -eq $legacy[$name]) {
@@ -92,13 +104,31 @@ if ($rootProxy -and $rootProxy.TrimEnd('/') -eq $legacyTarget) {
   if ($PSCmdlet.ShouldProcess('https:443 /', "Remove legacy funnel mount $legacyTarget")) { [void](Disable-ConnectorFunnel 8787) }
 }
 
+$startArgs = "-RepoPath `"$RepoPath`""
+if ($PublicPath) {
+  $startArgs += " -ConfigDir `"$ConfigDir`" -Port $Port -PublicPath $PublicPath -AllowedEmails `"$AllowedEmails`""
+  if ($PSCmdlet.ShouldProcess($ConfigDir, 'Create the store key file if missing; copy config.json into the encrypted store')) {
+    $keyFile = Join-Path $ConfigDir 'store.key.dpapi'
+    if (-not (Test-Path -LiteralPath $keyFile -PathType Leaf)) {
+      Write-StoreKeyFile $keyFile ([Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
+    }
+    # This process only. An inherited key would win over the key file, and it is the first connector's.
+    $env:MULTI_GOOGLE_STORE_KEY = $null
+    $env:MULTI_GOOGLE_CONFIG = Join-Path $ConfigDir 'config.json'
+    $env:MULTI_GOOGLE_STORE = Join-Path $ConfigDir 'store.enc'
+    npm --prefix $RepoPath run store:migrate
+    if ($LASTEXITCODE -ne 0) { throw 'store:migrate failed' }
+  }
+  $publicBaseUrl += $PublicPath
+}
+
 $pwsh = (Get-Command pwsh).Source
 $startScript = Join-Path $PSScriptRoot 'Start-Connector.ps1'
 # Account name as Windows resolves it. "$env:USERDOMAIN\$env:USERNAME" is WORKGROUP\<user> on a non-domain
 # (Microsoft-account) login, which Register-ScheduledTask cannot map to a SID.
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
 if ($PSCmdlet.ShouldProcess($TaskName, 'Register Scheduled Task (S4U; at logon and every 5 min; restart on failure)')) {
-  $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$startScript`" -RepoPath `"$RepoPath`"" -WorkingDirectory $RepoPath
+  $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$startScript`" $startArgs" -WorkingDirectory $RepoPath
   # An Interactive task never starts after a reboot until someone signs in (2026-11-25 outage). S4U runs with no one
   # signed in and needs no admin rights or stored password; the 5-minute repetition (IgnoreNew) restarts it after a
   # reboot or a kill, since a boot trigger would need elevation.

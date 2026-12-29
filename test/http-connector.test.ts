@@ -10,7 +10,8 @@ import type { AddressInfo } from "node:net";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { EncryptedStore } from "../src/http/store.js";
-import { createConnectorApp, fileAuditor, googleSignIn } from "../src/http/app.js";
+import { createConnectorApp, fileAuditor, googleSignIn, storeBackend } from "../src/http/app.js";
+import { discoverAuthorizationServerMetadata, discoverOAuthProtectedResourceMetadata } from "@modelcontextprotocol/sdk/client/auth.js";
 import { approveClient, isAllowedRedirect, MAX_CLIENTS, PENDING_CLIENT_TTL_MS, REFRESH_TTL_MS } from "../src/http/provider.js";
 import { setConfigBackend } from "../src/config.js";
 import { configureDriveDownloadLinks } from "../src/tools/drive-transfer.js";
@@ -624,4 +625,48 @@ test("Drive download capability streams one file once and rejects replay", async
   assert.equal(await response.text(), "large payload");
   const replay = await fetch(issued.url);
   assert.equal(replay.status, 410);
+});
+
+test("a second connector under a path hands out only URLs under that path", async (t) => {
+  const { app } = createConnectorApp({ store, publicBaseUrl: "https://h.example/family", allowedEmails: allowed, signInClientId: SIGNIN_CLIENT, google: fakeGoogle, audit: () => {} });
+  const srv = http.createServer(app);
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  t.after(() => {
+    srv.close();
+    setConfigBackend(storeBackend(store));
+    configureDriveDownloadLinks(base);
+  });
+  // The three Funnel mounts of FunnelMount.psm1; anything else on the host reaches the first connector.
+  const publicFetch = async (url: string | URL, init?: RequestInit) => {
+    const u = new URL(url);
+    assert.equal(u.origin, "https://h.example");
+    const wellKnown = /^\/\.well-known\/oauth-(protected-resource|authorization-server)\/family(\/|$)/.test(u.pathname);
+    assert.ok(wellKnown || u.pathname.startsWith("/family/"), `${u.pathname} would reach the first connector`);
+    return fetch(`http://127.0.0.1:${(srv.address() as AddressInfo).port}${wellKnown ? u.pathname : u.pathname.slice("/family".length)}${u.search}`, init);
+  };
+
+  const refused = await publicFetch("https://h.example/family/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "google_read", arguments: {} } }) });
+  assert.equal(refused.status, 401);
+  assert.match(refused.headers.get("www-authenticate")!, /resource_metadata="https:\/\/h\.example\/\.well-known\/oauth-protected-resource\/family\/mcp"/);
+
+  const resource = await discoverOAuthProtectedResourceMetadata("https://h.example/family/mcp", undefined, publicFetch);
+  assert.equal(resource.resource, "https://h.example/family/mcp");
+  const meta = (await discoverAuthorizationServerMetadata(resource.authorization_servers![0], { fetchFn: publicFetch }))!;
+  assert.equal(meta.issuer, resource.authorization_servers![0]);
+  const client = await (await publicFetch(meta.registration_endpoint!, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-forwarded-for": nextIp() },
+    body: JSON.stringify({ redirect_uris: [CLAUDE_CB], token_endpoint_auth_method: "none", client_name: "Claude", grant_types: ["authorization_code", "refresh_token"], response_types: ["code"] }),
+  })).json();
+  const query = authorizeQuery(client.client_id, pkce().challenge);
+  query.set("resource", resource.resource);
+  const page = await publicFetch(`${meta.authorization_endpoint}?${query}`);
+  const html = await page.text();
+  const start = await publicFetch(new URL(html.match(/action="([^"]+)"/)![1], meta.authorization_endpoint), {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", cookie: page.headers.get("set-cookie")!.split(";")[0] },
+    body: new URLSearchParams({ request: html.match(/name="request" value="([^"]+)"/)![1] }),
+  });
+  assert.equal(new URL(start.headers.get("location")!).searchParams.get("redirect_uri"), "https://h.example/family/oauth/google/callback");
 });

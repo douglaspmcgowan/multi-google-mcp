@@ -230,7 +230,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
           (host.startsWith("localhost") || host.startsWith("127.0.0.1")
             ? `<p><strong>Warning:</strong> this is a local address. Continue only if you started this sign-in yourself.</p>`
             : "") +
-          `<form method="post" action="/oauth/google/start"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
+          `<form method="post" action="${escapeHtml(new URL("oauth/google/start", this.opts.resourceUrl).pathname)}"><input type="hidden" name="request" value="${escapeHtml(id)}">` +
           `<button type="submit">Sign in with Google</button></form></body></html>`
       );
   }
