@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import { retryTransient } from "./http/store.js";
+import { retryTransient, withFileLock } from "./http/store.js";
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "multi-google-mcp");
 /** The normal (write-capable) config. Never the target of a read-only consent. */
@@ -93,12 +93,20 @@ export function saveConfig(config: Config): void {
   }
 }
 
-/** Changes the latest config and saves it: under the backend's lock when it has one, else read, change, write. */
+/** True when the server keeps its sign-ins in the encrypted store (the connector), not in a config file. */
+export const hasConfigBackend = () => backend !== undefined;
+
+/** Changes the latest config and saves it as one step, under the backend's lock or the file's. */
 export function updateConfig(fn: (config: Config) => void): void {
   if (backend?.update) return backend.update(fn);
-  const config = loadConfig();
-  fn(config);
-  saveConfig(config);
+  const change = () => {
+    const config = loadConfig();
+    fn(config);
+    saveConfig(config);
+  };
+  if (backend) return change();
+  ensureConfigDir();
+  withFileLock(configFile, change);
 }
 
 /** Why an error happened, safe to print: a JSON syntax error quotes the file, and the file holds tokens. */

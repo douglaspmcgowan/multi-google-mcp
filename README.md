@@ -277,15 +277,15 @@ Call shape: `{"operation": "gmail_search", "arguments": {"account": "work", "que
 
 The server runs on your machine and keeps OAuth tokens in `~/.config/multi-google-mcp/config.json` (permissions 0600). A call's `account` picks the tokens; the server builds a Google client with them and runs the call. Nothing leaves your machine except the calls to Google.
 
-**Sign-ins renew by themselves.** When Google refuses a call (401 or 403), the server renews that account's token, saves it, and repeats the call once; the answer is then Google's. An upload that gets a 401 is not resent: the answer says nothing was uploaded and to run it again. When Google refuses the renewal, the answer says `Google refused to renew the sign-in for account "work"` and gives one command, to run in PowerShell on the computer that runs the multi-google server before repeating the request (no restart):
+**Sign-ins renew by themselves.** When Google refuses a call (401 or 403), the server renews that account's token, saves it, and repeats the call once; the answer is then Google's. An upload that gets a 401 is not resent: the answer says that file was not uploaded and to run it again. When Google refuses the renewal, the answer says `Google refused to renew the sign-in for account "work"` and gives one command, to run in PowerShell on the computer that runs the multi-google server before repeating the request (no restart):
 
 ```powershell
 cd "$env:USERPROFILE\multi-google-mcp"; npm run add-account -- --account work
 ```
 
-It adds `--read-only` or `--config <path>` when the config in use needs them. Per [Google](https://developers.google.com/identity/protocols/oauth2), a refresh token stops working when: the project is External with publishing status "Testing" (it expires in 7 days); it goes unused for six months; the password changes and the token has Gmail scopes; more than 100 live tokens exist for the account and client; or an administrator limits it.
+It adds `--read-only` or `--config <path>` when the config in use needs them. On the connector's computer the new sign-in is also copied into the connector's store, unless `--config` named some other file; with no `config.json` there, the command takes the OAuth client from the store. Per [Google](https://developers.google.com/identity/protocols/oauth2), a refresh token stops working when: the project is External with publishing status "Testing" (it expires in 7 days); it goes unused for six months; the password changes and the token has Gmail scopes; more than 100 live tokens exist for the account and client; or an administrator limits it.
 
-`npm run live:check -- --account <name>` tries every read operation on a real account and changes nothing; adding `--write` also tries the rest on items it creates and removes.
+`npm run live:check -- --account <name>` tries every read operation on a real account and changes nothing; adding `--write` also tries the rest on items it creates and removes (mail and Drive items go to the Trash). It uses the sign-ins in `config.json`, not the connector's store. Ctrl-C stops it and still removes what it made.
 
 ---
 

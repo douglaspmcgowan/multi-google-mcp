@@ -171,7 +171,7 @@ function acquireLock(lock: string): number {
         if (s?.code === "ENOENT") continue; // vanished between open and stat
         // Any other stat failure falls through to the deadline check and the wait below.
       }
-      if (Date.now() > deadline) throw new Error(`Store is locked (${lock}); retry, or delete the lock file if no multi-google process is running.`);
+      if (Date.now() > deadline) throw new Error(`File is locked (${lock}); retry, or delete the lock file if no multi-google process is running.`);
       sleepSync(20);
     }
   }
@@ -180,6 +180,17 @@ function acquireLock(lock: string): number {
 function releaseLock(lock: string, fd: number): void {
   fs.closeSync(fd);
   fs.rmSync(lock, { force: true });
+}
+
+/** Runs `fn` while holding `file`'s lock, so two processes never read, change and write it at once. */
+export function withFileLock<T>(file: string, fn: () => T): T {
+  const lock = `${file}.lock`;
+  const fd = acquireLock(lock);
+  try {
+    return fn();
+  } finally {
+    releaseLock(lock, fd);
+  }
 }
 
 export class EncryptedStore {
@@ -198,10 +209,6 @@ export class EncryptedStore {
     readKeyFile: (keyFile: string) => string | undefined = readProtectedKey
   ): EncryptedStore {
     return new EncryptedStore(file, parseStoreKey(env[STORE_KEY_ENV]?.trim() || readKeyFile(storeKeyFile(file))));
-  }
-
-  private get lockFile(): string {
-    return `${this.file}.lock`;
   }
 
   private fileStamp(): string {
@@ -237,15 +244,12 @@ export class EncryptedStore {
    */
   update<T>(fn: (s: StoreState) => T): T {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const fd = acquireLock(this.lockFile);
-    try {
+    return withFileLock(this.file, () => {
       this.reload();
       const result = fn(this.state);
       this.write();
       return result;
-    } finally {
-      releaseLock(this.lockFile, fd);
-    }
+    });
   }
 
   /** Persists the current state under the lock. */

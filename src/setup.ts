@@ -6,6 +6,9 @@ import { fileURLToPath } from "url";
 import {
   loadConfig,
   saveConfig,
+  updateConfig,
+  resolveConfigPath,
+  READONLY_CONFIG_FILE,
   getConfigPath,
   setConfigPath,
   resolveSetupConfigPath,
@@ -15,7 +18,7 @@ import {
   SCOPES,
 } from "./config.js";
 import { runOAuthFlow } from "./auth.js";
-import { syncAccountToStore } from "./store-cli.js";
+import { storeClient, syncAccountToStore } from "./store-cli.js";
 
 // Created on first use so importing this module (tests) opens no stdin handle.
 let rlInstance: readline.Interface | undefined;
@@ -192,12 +195,22 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
   };
 }
 
-/** After a sign-in on the normal config: the same account into the connector's encrypted store, when there is one. */
+/**
+ * After a sign-in on a normal config (config.json, config.readonly.json, or the file MULTI_GOOGLE_CONFIG names):
+ * the same account into the connector's encrypted store, when there is one. A sign-in on any other --config
+ * file stays there: its "work" may be a different Google account.
+ */
 export function finishSignIn(label: string, env: Record<string, string | undefined> = process.env, log: (line: string) => void = console.log): void {
-  const config = loadConfig();
-  if (config.readOnly === true) return;
-  const line = syncAccountToStore(config, label, env);
+  if (![resolveConfigPath(env), READONLY_CONFIG_FILE].includes(getConfigPath())) return;
+  const line = syncAccountToStore(loadConfig(), label, env);
   if (line) log(`  ${line}`);
+}
+
+/** When the config has no OAuth client, copies the connector's into it. False when the store has none either. */
+export function takeClientFromStore(env: Record<string, string | undefined> = process.env): boolean {
+  const client = storeClient(env);
+  if (client) updateConfig((config) => void Object.assign(config, client));
+  return client !== undefined;
 }
 
 /** Scopes this run requests: the read-only list when asked or when the config is read-only. */
@@ -285,7 +298,8 @@ function projectRoot(): string {
 
 async function reauthAccount(label: string, args: SetupArgs): Promise<void> {
   const config = loadConfig();
-  if (!config.clientId || !config.clientSecret) {
+  const hasClient = Boolean(config.clientId && config.clientSecret);
+  if (!hasClient && !storeClient()) {
     console.error("  No OAuth credentials found. Run `npm run setup` first.");
     process.exit(1);
   }
@@ -298,6 +312,7 @@ async function reauthAccount(label: string, args: SetupArgs): Promise<void> {
     console.log("  --dry-run: stopping before the browser sign-in.\n");
     return;
   }
+  if (!hasClient) takeClientFromStore();
   const granted = await runOAuthFlow(label, {
     scopes,
     noOpen: args.noOpen,

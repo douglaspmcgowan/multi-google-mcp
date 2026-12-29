@@ -1,5 +1,5 @@
 import path from "node:path";
-import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, getConfigPath, loadConfig } from "./config.js";
+import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, getConfigPath, hasConfigBackend, loadConfig } from "./config.js";
 
 const PREFIX = "https://www.googleapis.com/auth/";
 
@@ -16,6 +16,8 @@ function currentTarget(): ConfigTarget {
   } catch {
     // An unreadable config is reported by the call itself.
   }
+  // The connector's sign-ins are in its store; a sign-in on the normal file of the same kind is copied there (setup.ts, finishSignIn).
+  if (hasConfigBackend()) return { configPath: readOnly ? READONLY_CONFIG_FILE : DEFAULT_CONFIG_FILE, readOnly };
   return { configPath: getConfigPath(), readOnly };
 }
 

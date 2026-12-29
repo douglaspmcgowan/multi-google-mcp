@@ -546,24 +546,32 @@ export function createDriveTransferTool(
 
           let fileCount = 0;
           let directoryCount = 0;
-          for (const entry of entries) {
-            if (entry.directory) {
-              await ensureDirectory(entry.parts);
-              directoryCount++;
-              continue;
+          try {
+            for (const entry of entries) {
+              if (entry.directory) {
+                await ensureDirectory(entry.parts);
+                directoryCount++;
+                continue;
+              }
+              const parentId = await ensureDirectory(entry.parts.slice(0, -1));
+              const name = entry.parts[entry.parts.length - 1];
+              const mimeType = mimeTypeForName(name);
+              const body = boundedEntryStream(archivePath, entry);
+              const created = await drive.files.create({
+                requestBody: { name, parents: [parentId], mimeType },
+                media: { mimeType, body },
+                fields: "id,name",
+                supportsAllDrives: true,
+              } as never);
+              if (!(created.data as drive_v3.Schema$File).id) throw new Error("Drive did not return an ID for an extracted file.");
+              fileCount++;
             }
-            const parentId = await ensureDirectory(entry.parts.slice(0, -1));
-            const name = entry.parts[entry.parts.length - 1];
-            const mimeType = mimeTypeForName(name);
-            const body = boundedEntryStream(archivePath, entry);
-            const created = await drive.files.create({
-              requestBody: { name, parents: [parentId], mimeType },
-              media: { mimeType, body },
-              fields: "id,name",
-              supportsAllDrives: true,
-            } as never);
-            if (!(created.data as drive_v3.Schema$File).id) throw new Error("Drive did not return an ID for an extracted file.");
-            fileCount++;
+          } catch (error) {
+            // Drive has part of it by now; a second run makes a second folder.
+            const e = error as Error;
+            const total = entries.filter((entry) => !entry.directory).length;
+            e.message = `${e.message.replace(/\.?\s*$/, ".")} The Drive folder "${folderName}" (${rootId}) was already made and holds ${fileCount} of ${total} files; trash it before running this again.`;
+            throw e;
           }
           return text({
             folder_id: rootId,

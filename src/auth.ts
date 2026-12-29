@@ -6,7 +6,6 @@ import open from "open";
 import {
   errorReason,
   loadConfig,
-  saveConfig,
   updateConfig,
   SCOPES,
   REDIRECT_URI,
@@ -135,7 +134,7 @@ class AccountClient extends OAuth2Client {
     } catch (error) {
       if (httpStatus(error) !== 401 || !this.credentials.refresh_token) throw error;
       await this.refreshAccessToken(); // saved by the "tokens" listener
-      throw new Error(`The sign-in for account "${this.account}" had expired and was renewed. Nothing was uploaded. Run it again.`);
+      throw new Error(`The sign-in for account "${this.account}" had expired and was renewed. This file was not uploaded. Run it again.`);
     }
   }
 }
@@ -449,9 +448,7 @@ async function runPasteOAuthFlow(
       expectedState: pkce.state,
       codeVerifier: pkce.codeVerifier,
     });
-    const current = loadConfig();
-    current.accounts[accountLabel] = tokens;
-    saveConfig(current);
+    updateConfig((config) => void (config.accounts[accountLabel] = tokens));
     return grantedShortNames(tokens.scope);
   } finally {
     clearTimeout(timer);
@@ -517,9 +514,7 @@ export async function runOAuthFlow(accountLabel: string, options: OAuthFlowOptio
           codeVerifier: pkce.codeVerifier,
           callbackUrl,
         });
-        const current = loadConfig();
-        current.accounts[accountLabel] = tokens;
-        saveConfig(current);
+        updateConfig((config) => void (config.accounts[accountLabel] = tokens));
 
         res.writeHead(200, { "Content-Type": "text/html" });
         res.end(`

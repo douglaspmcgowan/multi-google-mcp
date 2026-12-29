@@ -77,6 +77,8 @@ export function syncAccountToStore(config: Config, account: string, env: Record<
   const migrate = "Run: npm run store:migrate";
   try {
     const store = EncryptedStore.open(file, env);
+    // A read-only store takes read-only sign-ins only, and the other way round.
+    if ((store.data.google.readOnly === true) !== (config.readOnly === true)) return undefined;
     if (store.data.google.clientId !== config.clientId) {
       return `The connector's encrypted store (${file}) holds a different OAuth client, so "${account}" was not copied and the connector still has the old sign-in. ${migrate}`;
     }
@@ -85,6 +87,14 @@ export function syncAccountToStore(config: Config, account: string, env: Record<
   } catch (e) {
     return `The connector's encrypted store (${file}) could not be opened (${errorReason(e)}), so the connector still has the old sign-in. ${migrate}`;
   }
+}
+
+/** The OAuth client the connector's store holds, or undefined when there is no store or no client in it. */
+export function storeClient(env: Record<string, string | undefined> = process.env): Pick<Config, "clientId" | "clientSecret"> | undefined {
+  const file = storeFileOf(env);
+  if (!fs.existsSync(file)) return undefined;
+  const { clientId, clientSecret } = EncryptedStore.open(file, env).data.google;
+  return clientId && clientSecret ? { clientId, clientSecret } : undefined;
 }
 
 export function keygen(force: boolean, storeFile: string = storeFileOf()): void {

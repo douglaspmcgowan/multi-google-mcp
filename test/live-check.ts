@@ -418,7 +418,7 @@ export function planProblem(steps: Step[]): string | undefined {
   return found.length ? `Refused: test/live-check.ts is out of date (${found.join("; ")}). Add each to READS, the write steps or NOT_RUN. Nothing was run.` : undefined;
 }
 
-interface Options { retryMs: number }
+interface Options { retryMs: number; stop?: { now: boolean } }
 
 /** Runs the check for one account and prints its lines; returns how many of each status and whether anything is left behind. */
 async function checkAccount(client: Client, account: string, write: boolean, out: (line: string) => void, opts: Options): Promise<{ counts: Record<Status, number>; bad: boolean }> {
@@ -430,6 +430,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
   const made = new Set<string>();
   const items: Array<{ kind: string; key: string; op: string; args: (c: Ctx) => Args; gone: boolean }> = [];
   const lost: string[] = [];
+  /** Steps that make an item and whose answer never came: Google may have made it. */
+  const unsure: string[] = [];
 
   const rec = (op: string, status: Status, ms = 0, msg = "") => {
     const old = rows.get(op);
@@ -462,7 +464,10 @@ async function checkAccount(client: Client, account: string, write: boolean, out
 
   const timed = async (op: string, run: () => Promise<unknown>) => {
     const t0 = Date.now();
-    try { await run(); rec(op, "ok", Date.now() - t0); } catch (e) { rec(op, "failed", Date.now() - t0, scrub(e)); }
+    try { await run(); rec(op, "ok", Date.now() - t0); } catch (e) {
+      const personal = /must be a (G Suite|Google Workspace)( domain)? user/i.test(String((e as Error).message));
+      rec(op, personal ? "skipped" : "failed", Date.now() - t0, personal ? "Workspace accounts only" : scrub(e));
+    }
   };
 
   // Reads: first find the ids they need, then run every read, a few at a time.
@@ -506,13 +511,20 @@ async function checkAccount(client: Client, account: string, write: boolean, out
       if (found === !!b.not) throw new Error(b.not ? "read back: the change did not take effect, the item is still there" : "read back: the change is not there");
     };
     try {
+      /** What a step makes and later removes, if anything. */
+      const makes = (s: Step): string | undefined => {
+        try { s.then?.({}, c, { set() {}, keep(kind) { throw new NoId(kind); } }); } catch (e) { return e instanceof NoId ? e.kind : undefined; }
+      };
       for (const s of steps) {
+        if (opts.stop?.now) { rec(s.op, "not run", 0, "stopped by Ctrl-C"); continue; }
         const lacking = s.needs.find((k) => c[k] === undefined);
         if (lacking) { rec(s.op, "skipped", 0, `needs ${lacking}, which an earlier step did not make`); continue; }
         const t0 = Date.now();
+        let answered = false;
         try {
           const args = await s.args(c, raw);
           const answer = REMOVERS.has(s.op) ? await remove(s.op, args) : await raw(s.op, args);
+          answered = true;
           // The call is done: what it removed or brought back stays so even if the read back below fails.
           for (const key of [s.gone, s.revive]) {
             const item = items.find((i) => i.key === key);
@@ -529,6 +541,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
           rec(s.op, "ok", Date.now() - t0);
         } catch (e) {
           if (e instanceof NoId) lost.push(e.kind);
+          const kind = answered ? undefined : makes(s);
+          if (kind) unsure.push(kind);
           rec(s.op, "failed", Date.now() - t0, scrub(e));
         }
       }
@@ -557,9 +571,10 @@ async function checkAccount(client: Client, account: string, write: boolean, out
   const left = items.filter((i) => !i.gone);
   for (const i of left) out(`left behind  ${i.kind}  ${c[i.key]}`);
   for (const kind of lost) out(`left behind  ${kind}  (id unknown; look for the title "${T}")`);
+  for (const kind of unsure) out(`may be left behind  ${kind}  (the call failed; look for the title "${T}")`);
   if (write) out(`items made ${items.length}, removed ${items.length - left.length}${lost.length ? `, ${lost.length} with no id` : ""}`);
   out(`${counts.ok} ok, ${counts.failed} failed, ${counts.skipped} skipped, ${counts["not run"]} not run, ${OPS().length} operations`);
-  return { counts, bad: counts.failed > 0 || left.length > 0 || lost.length > 0 };
+  return { counts, bad: counts.failed > 0 || left.length > 0 || lost.length > 0 || opts.stop?.now === true };
 }
 
 /** Runs the check as `argv` says (without the node and script words), printing through `out`; returns the exit code. */
@@ -601,6 +616,10 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
   await createMcpServer().connect(serverSide);
   await client.connect(clientSide);
+  // The first Ctrl-C ends the writes after the current step and still removes what was made; a second one ends at once.
+  const stop = { now: false };
+  const onInterrupt = () => { stop.now = true; out("Stopping: removing what this run made. Press Ctrl-C again to end at once."); };
+  process.once("SIGINT", onInterrupt);
   try {
     if (write) {
       const offered = new Set((await client.listTools()).tools.map((t) => t.name));
@@ -612,11 +631,13 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
     }
     let bad = false;
     for (const account of accounts) {
+      if (stop.now) break;
       if (all) out(`account ${scrub(account)}`);
-      bad = (await checkAccount(client, account, write, out, opts)).bad || bad;
+      bad = (await checkAccount(client, account, write, out, { ...opts, stop })).bad || bad;
     }
     return bad ? 1 : 0;
   } finally {
+    process.off("SIGINT", onInterrupt);
     await client.close();
   }
 }

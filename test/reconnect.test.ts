@@ -7,18 +7,19 @@
 import assert from "node:assert/strict";
 import test, { after, mock, type TestContext } from "node:test";
 import crypto from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, saveConfig, setConfigBackend, setConfigPath } from "../src/config.js";
+import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, saveConfig, updateConfig, setConfigBackend, setConfigPath } from "../src/config.js";
 import { createMcpServer } from "../src/server.js";
 import { EncryptedStore } from "../src/http/store.js";
 import { storeBackend } from "../src/http/app.js";
 import { ScopeError, needsSignIn, reauthCommand, signInMessage } from "../src/scopes.js";
-import { finishSignIn } from "../src/setup.js";
+import { finishSignIn, takeClientFromStore } from "../src/setup.js";
 
 // google-auth-library is CommonJS and brings its own copy of gaxios; patch the copy it uses.
 const { Gaxios } = createRequire(createRequire(import.meta.url).resolve("google-auth-library"))("gaxios");
@@ -352,14 +353,14 @@ test("contacts and chat hand a sign-in problem up instead of listing it per sour
   assertSignInAnswer(await call("chat_add_members", { account: "work", space: "spaces/AAA", emails: ["a@example.com", "b@example.com"] }), "work", file);
 });
 
-test("a media upload refused with 401 renews and saves the token, uploads nothing, and says to run it again", { timeout: 20_000 }, async (t) => {
+test("a media upload refused with 401 renews and saves the token, does not upload the file, and says to run it again", { timeout: 20_000 }, async (t) => {
   const { google, call, saved } = await scene(t, { work: tok("stale-work", "refresh-work", fresh()) });
   google.grants.set("refresh-work", "work");
   const upload = { account: "work", name: "a.txt", content_base64: Buffer.from("hello").toString("base64") };
   const first = await call("drive_upload", upload);
   assert.equal(first.isError, true);
   assert.match(first.text, /renewed/i);
-  assert.match(first.text, /nothing was uploaded/i);
+  assert.match(first.text, /this file was not uploaded/i);
   assert.match(first.text, /again/i);
   assert.equal(commandCount(first.text), 0, "no sign-in step: the renewal worked");
   assert.equal(google.tokenCalls.length, 1);
@@ -478,7 +479,7 @@ function signInScene(t: TestContext, storeClientId: string | null) {
   const configFile = path.join(dir, "config.json");
   const storeFile = path.join(dir, "store.enc");
   const key = crypto.randomBytes(32).toString("base64");
-  const env = { MULTI_GOOGLE_STORE: storeFile, MULTI_GOOGLE_STORE_KEY: key };
+  const env = { MULTI_GOOGLE_STORE: storeFile, MULTI_GOOGLE_STORE_KEY: key, MULTI_GOOGLE_CONFIG: configFile };
   const signedIn = tok("new-access", "new-refresh", fresh());
   fs.writeFileSync(configFile, JSON.stringify({ clientId: "cid", clientSecret: "csecret", accounts: { work: signedIn, other: tok("o", "o", fresh()) } }));
   setConfigPath(configFile);
@@ -530,4 +531,62 @@ test("with no store file nothing is said or created, and a read-only config neve
   finishSignIn("work", s.env, s.log);
   assert.deepEqual(s.lines, []);
   assert.equal(s.stored().accounts.work.access_token, "old");
+});
+
+test("a sign-in on some other config file leaves the connector's account of the same name alone", (t) => {
+  const s = signInScene(t, "cid");
+  finishSignIn("work", { ...s.env, MULTI_GOOGLE_CONFIG: undefined }, s.log);
+  assert.equal(s.stored().accounts.work.access_token, "old");
+  assert.deepEqual(s.lines, []);
+});
+
+test("a read-only sign-in reaches a read-only store, and a write sign-in does not", (t) => {
+  const s = signInScene(t, "cid");
+  EncryptedStore.open(s.storeFile, s.env).update((x) => void (x.google.readOnly = true));
+  finishSignIn("work", s.env, s.log);
+  assert.equal(s.stored().accounts.work.access_token, "old", "write scopes stay out of a read-only store");
+  const config = JSON.parse(fs.readFileSync(s.env.MULTI_GOOGLE_CONFIG, "utf8"));
+  fs.writeFileSync(s.env.MULTI_GOOGLE_CONFIG, JSON.stringify({ ...config, readOnly: true }));
+  finishSignIn("work", s.env, s.log);
+  assert.deepEqual(s.stored().accounts.work, s.signedIn);
+});
+
+test("the connector's sign-in command follows its store, not a local config file", { timeout: 20_000 }, async (t) => {
+  for (const readOnly of [false, true]) {
+    const { google, call } = await scene(t, {});
+    const accounts = { work: tok("old-work", "refresh-work", past()) };
+    setConfigBackend({ load: () => ({ clientId: "cid", clientSecret: "csecret", readOnly, accounts }), save: () => {} });
+    google.refused.set("refresh-work", { error: "invalid_grant" });
+    const r = await call("gmail_search", search("work"));
+    assert.ok(r.text.trimEnd().endsWith(readOnly ? "--account work --read-only" : "--account work"), r.text);
+  }
+});
+
+test("with no config.json, the sign-in command takes the OAuth client from the connector's store", { timeout: 60_000 }, (t) => {
+  const s = signInScene(t, "cid");
+  fs.rmSync(s.env.MULTI_GOOGLE_CONFIG);
+  const r = spawnSync(process.execPath, ["--import", "tsx", "src/setup.ts", "--add-account", "--account", "work", "--dry-run"], { env: { ...process.env, ...s.env }, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /stopping before the browser sign-in/);
+  assert.doesNotMatch(r.stdout + r.stderr, /store-secret/);
+  assert.equal(fs.existsSync(s.env.MULTI_GOOGLE_CONFIG), false, "a dry run writes nothing");
+  setConfigPath(s.env.MULTI_GOOGLE_CONFIG);
+  assert.equal(takeClientFromStore(s.env), true);
+  assert.equal(JSON.parse(fs.readFileSync(s.env.MULTI_GOOGLE_CONFIG, "utf8")).clientSecret, "store-secret");
+});
+
+test("two processes changing config.json at once keep both changes", { timeout: 60_000 }, async (t) => {
+  const { file, saved } = await scene(t, { work: tok("old-work", "refresh-work", past()), home: tok("old-home", "refresh-home", past()) });
+  let done: Promise<unknown> | undefined;
+  updateConfig((config) => {
+    const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+      `const { updateConfig } = await import(${JSON.stringify(path.resolve("src/config.ts"))}); updateConfig((c) => { c.accounts.work.access_token = "signed-in"; });`,
+    ], { env: { ...process.env, MULTI_GOOGLE_CONFIG: file }, stdio: "inherit" });
+    done = new Promise((r) => child.on("exit", r));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000); // the other process has started and wants to write
+    config.accounts.home.access_token = "renewed-home";
+  });
+  assert.equal(await done, 0);
+  assert.equal(saved().work.access_token, "signed-in");
+  assert.equal(saved().home.access_token, "renewed-home");
 });
