@@ -139,6 +139,7 @@ configureDriveDownloadLinks("https://mcp.example.test");
 const call = await connect();
 process.env = saved;
 test.after(() => fake.restore());
+test.afterEach(() => assert.deepEqual(fake.unrouted.splice(0).map((r) => `${r.method} ${r.host}${r.path}`), [], "requests fake Google has no answer for"));
 
 const W = "work";
 const b64 = (s: string) => Buffer.from(s).toString("base64");

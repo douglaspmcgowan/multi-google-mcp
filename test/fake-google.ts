@@ -81,6 +81,8 @@ export interface Account {
 
 export class FakeGoogle {
   requests: Seen[] = [];
+  /** Requests no route or override answered. */
+  unrouted: Seen[] = [];
   private routes: Route[] = [];
   private overrides: Array<(req: Seen) => unknown> = [];
   private restoreFns: Array<() => void> = [];
@@ -169,6 +171,7 @@ export class FakeGoogle {
         const params = Object.fromEntries(names(route.template).map((n, i) => [n, m[i + 1]]));
         out = route.handler(seen, params);
       } else {
+        this.unrouted.push(seen);
         out = error(404, `fake Google has no answer for ${seen.method} ${seen.host}${seen.path}`);
       }
     }
