@@ -20,7 +20,8 @@ export function localPathRefusal(tool: string, args: Record<string, unknown> | u
   if (used.length === 0) return undefined;
   return (
     `Refused: ${tool} reads or writes a file on the server's disk (${used.join(", ")}), ` +
-    `which the remote connector does not allow. Use the file's Drive link or metadata tools instead, ` +
-    `or run it in a shell on the computer that has the file, in the multi-google-mcp folder: node dist/index.js call ${tool} '<json>'.`
+    `which the remote connector does not allow. Files up to 10 MB go inline: pass content_base64 or attachments to give one, ` +
+    `leave the path out to get one back. For a larger file, unless it is a send, run it in a shell on the computer that has the file, ` +
+    `in the multi-google-mcp folder: node dist/index.js call ${tool} '<json>'.`
   );
 }
