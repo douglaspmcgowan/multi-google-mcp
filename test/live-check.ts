@@ -5,6 +5,7 @@
  *   npm run live:check -- --account personal --write    also makes its own test items, uses every write and delete
  *                                                       operation on them, reads each change back, removes them all
  *   npm run live:check -- --all-accounts [--write]      the same for every signed-in account
+ *   npm run live:check -- --account personal --remove-space <id>    removes a Chat space an earlier run left behind
  *
  * One line per operation: ok, failed, skipped or not run, its name, milliseconds, and Google's message for a failure.
  * Nothing from the account is printed. Exit 1 when anything failed or an item could not be removed.
@@ -17,8 +18,10 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { people } from "@googleapis/people";
 import { OAuth2Client } from "google-auth-library";
 import { getAuthenticatedClient } from "../src/auth.js";
-import { getAccountNames } from "../src/config.js";
+import { getAccountNames, loadConfig, READ_ONLY_SCOPES, SCOPES, shortScopeName } from "../src/config.js";
+import { grantedScopes, reauthCommand, SCOPE } from "../src/scopes.js";
 import { accountsTool, allTools, createMcpServer } from "../src/server.js";
+import { spaceName } from "../src/tools/chat.js";
 
 /** Whether Google took, or may have taken, a change since this was last set to false. A plain refusal (4xx) is not one. */
 const sent = { change: false };
@@ -47,7 +50,14 @@ interface Rec { status: Status; ms: number; msg: string }
 type Ask = (op: string, args: Args) => Promise<any>;
 
 /** What a step reads back: the text must (or, with `not`, must not) appear in the answer of `op`, or in the step's own answer. */
-interface Back { see: string | ((text: string) => boolean); op?: string; args?: Args; not?: boolean }
+interface Back {
+  see: string | ((text: string) => boolean);
+  op?: string;
+  args?: Args;
+  not?: boolean;
+  /** Another refusal that also means the item is gone. */
+  gone?: RegExp;
+}
 interface Helpers {
   /** Remembers an id the answer carried, and that this run made it. */
   set(key: string, id: unknown): void;
@@ -65,12 +75,18 @@ interface Step {
   revive?: string;
 }
 
+/** How the title of everything this script makes begins. */
+const TITLE = "multi-google live check";
+
 const USAGE = [
   "Usage: npm run live:check -- --account <name> [--write]",
   "       npm run live:check -- --all-accounts [--write]",
+  "       npm run live:check -- --account <name> --remove-space <id>",
   "Without --write only operations that read are run. --write also makes its own test items titled",
-  '"multi-google live check <UTC time>", uses every write and delete operation on them, reads each change back,',
+  `"${TITLE} <UTC time>", uses every write and delete operation on them, reads each change back,`,
   "and removes them. Account settings, ownership, sharing with people and anything that notifies someone are never run.",
+  "Without the permission chat.delete the Chat writes are skipped, because the space they make could not be removed.",
+  "--remove-space deletes a Chat space an earlier run left behind, by the id it printed, and refuses any other space.",
 ].join("\n");
 
 // ---------- what is never run ----------
@@ -261,7 +277,7 @@ function buildSteps(T: string): Step[] {
     S("gmail_download_attachment", ["mail2"], (c) => ({ message_id: c.mail2, filename: "check.txt" }), { back: () => ({ see: "live check file" }) }),
     S("gmail_trash", ["mail"], (c) => ({ message_ids: [c.mail] }), { gone: "mail", back: mail("mail", "TRASH") }),
     S("gmail_untrash", ["mail"], (c) => ({ message_ids: [c.mail] }), { revive: "mail", back: mail("mail", "TRASH", true) }),
-    S("gmail_delete_label", ["label"], (c) => ({ label: c.label }), { gone: "label", back: labels((c) => c.label, true) }),
+    S("gmail_delete_label", ["label"], (c) => ({ label: c.label }), { gone: "label", back: labels((c) => `"${c.label}"`, true) }),
 
     // Calendar: one secondary calendar holds the events, a second one only receives the moved event; no attendees
     S("calendar_create_calendar", [], () => ({ summary: T }), { then: keepCal("cal"), back: calendars((c) => c.cal) }),
@@ -389,7 +405,7 @@ function buildSteps(T: string): Step[] {
     S("chat_mark_space_read", ["nspace"], (c) => ({ space: c.nspace }), { back: (c) => ({ see: "lastReadTime", op: "chat_get_read_state", args: { space: c.nspace } }) }),
     S("chat_set_notification_setting", ["nspace"], (c) => ({ space: c.nspace, mute_setting: "MUTED" }), { back: (c) => ({ see: "MUTED", op: "chat_get_notification_setting", args: { space: c.nspace } }) }),
     S("chat_delete_message", ["nmsg2"], (c) => ({ message: c.nmsg2 }), { back: (c) => ({ see: c.nmsg2, op: "chat_list_messages", args: { space: c.nspace, max_results: 100 }, not: true }) }),
-    S("chat_delete_space", ["nspace"], (c) => ({ space: c.nspace }), { gone: "nspace", back: (c) => ({ see: c.nspace, op: "chat_get_space", args: { space: c.nspace }, not: true }) }),
+    S("chat_delete_space", ["nspace"], (c) => ({ space: c.nspace }), { gone: "nspace", back: (c) => ({ see: c.nspace, op: "chat_get_space", args: { space: c.nspace }, not: true, gone: /permission|not a member/i }) }),
   ];
 }
 
@@ -439,12 +455,54 @@ export function planProblem(steps: Step[]): string | undefined {
   return found.length ? `Refused: test/live-check.ts is out of date (${found.join("; ")}). Add each to READS, the write steps or NOT_RUN. Nothing was run.` : undefined;
 }
 
-interface Options { retryMs: number; stop?: { now: boolean } }
+interface Options {
+  /** How long to wait before each further read back of a change Google does not show yet, in ms. */
+  waits: number[];
+  stop?: { now: boolean };
+}
+
+/** One call to the server: its answer, or an error with the server's message. */
+async function call(client: Client, op: string, args: Args): Promise<any> {
+  const result: any = await client.callTool({ name: op, arguments: args }, undefined, { timeout: 120_000 });
+  const text = ((result.content ?? []) as any[]).map((p) => p.text ?? p.resource?.text ?? "").join("\n");
+  if (result.isError) throw new Error(text || "no message");
+  try { return JSON.parse(text); } catch { return text; }
+}
+
+/** The permission an answer asks for, when the sign-in is known not to have it. */
+function lacking(e: unknown, granted: string[] | undefined): string | undefined {
+  const names = /was authorized before scope (.+?) was added/.exec(String((e as Error)?.message))?.[1];
+  const has = names?.split(" or ").some((n) => granted?.some((g) => shortScopeName(g) === n));
+  return granted && names && !has ? `needs permission ${names}, which this sign-in does not have` : undefined;
+}
+
+/** Removes a Chat space an earlier run left behind. Only a space with this script's title is removed. */
+async function removeSpace(client: Client, account: string, id: string, out: (line: string) => void): Promise<number> {
+  const space = spaceName(id);
+  if (!grantedScopes(account)?.includes(SCOPE.chatDelete)) {
+    out(`Refused: this sign-in does not have the permission chat.delete. One new sign-in adds it: ${reauthCommand(scrub(account))}`);
+    return 2;
+  }
+  try {
+    const found = await call(client, "chat_get_space", { account, space });
+    if (!String(found.displayName).startsWith(`${TITLE} `)) {
+      out(`Refused: ${space} was not made by this check (its title does not begin with "${TITLE}"). Nothing was removed.`);
+      return 2;
+    }
+    await call(client, "chat_delete_space", { account, space });
+  } catch (e) {
+    out(`failed   ${space} was not removed  ${scrub(e)}`);
+    return 1;
+  }
+  out(`removed  Chat space  ${space}`);
+  return 0;
+}
 
 /** Runs the check for one account and prints its lines; returns how many of each status and whether anything is left behind. */
 async function checkAccount(client: Client, account: string, write: boolean, out: (line: string) => void, opts: Options): Promise<{ counts: Record<Status, number>; bad: boolean }> {
   const stamp = new Date().toISOString().replace(/[-:]|\.\d+/g, "");
-  const T = `multi-google live check ${stamp}`;
+  const T = `${TITLE} ${stamp}`;
+  const granted = grantedScopes(account);
   const defs = new Map(allTools.map((t) => [t.name, t]));
   const rows = new Map<string, Rec>();
   const c: Ctx = { account };
@@ -465,10 +523,7 @@ async function checkAccount(client: Client, account: string, write: boolean, out
     if (REMOVERS.has(op) && !viaRemove) throw new Error(`refused: ${op} removes things and only runs through remove()`);
     if (LOCAL_PATHS.some((k) => k in args)) throw new Error(`refused: ${op} would use a path on this computer`);
     const props: Record<string, unknown> = (defs.get(op)?.inputSchema as any)?.properties ?? {};
-    const result: any = await client.callTool({ name: op, arguments: "account" in props ? { account, ...args } : args }, undefined, { timeout: 120_000 });
-    const text = ((result.content ?? []) as any[]).map((p) => p.text ?? p.resource?.text ?? "").join("\n");
-    if (result.isError) throw new Error(text || "no message");
-    try { return JSON.parse(text); } catch { return text; }
+    return call(client, op, "account" in props ? { account, ...args } : args);
   };
 
   /** The one function every removal goes through: it refuses any id this run did not make. */
@@ -487,7 +542,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
     const t0 = Date.now();
     try { await run(); rec(op, "ok", Date.now() - t0); } catch (e) {
       const personal = /must be a (G Suite|Google Workspace)( domain)? user/i.test(String((e as Error).message));
-      rec(op, personal ? "skipped" : "failed", Date.now() - t0, personal ? "Workspace accounts only" : scrub(e));
+      const why = personal ? "Workspace accounts only" : lacking(e, granted);
+      rec(op, why ? "skipped" : "failed", Date.now() - t0, why ?? scrub(e));
     }
   };
 
@@ -497,8 +553,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
     try { pick(await raw(op, args(c)), c); } catch { /* nothing of that kind in the account: its reads are skipped */ }
   }
   await pool(READS, 4, async ([op, needs, args]) => {
-    const lacking = needs.find((k) => c[k] === undefined || c[k] === "");
-    if (lacking) return rec(op, "skipped", 0, `no ${WHAT[lacking] ?? lacking} to try it on`);
+    const absent = needs.find((k) => c[k] === undefined || c[k] === "");
+    if (absent) return rec(op, "skipped", 0, `no ${WHAT[absent] ?? absent} to try it on`);
     await timed(op, () => raw(op, args ? args(c) : {}));
   });
 
@@ -523,6 +579,7 @@ async function checkAccount(client: Client, account: string, write: boolean, out
       let got = answer;
       if (b.op) {
         try { got = await raw(b.op, b.args ?? {}); } catch (e) {
+          if (b.not && b.gone?.test(String((e as Error).message))) return;
           if (b.not && /not ?found|404|410|gone|deleted|does not exist/i.test(String((e as Error).message))) return; // an item that is gone may answer "not found"
           throw e;
         }
@@ -531,6 +588,27 @@ async function checkAccount(client: Client, account: string, write: boolean, out
       const found = typeof b.see === "function" ? b.see(text) : text.includes(b.see);
       if (found === !!b.not) throw new Error(b.not ? "read back: the change did not take effect, the item is still there" : "read back: the change is not there");
     };
+    /** Reads a change back until Google shows it, since Google can answer with the old state for a while; says how long that took. */
+    const settles = async (b: Back, answer: unknown): Promise<string> => {
+      const t0 = Date.now();
+      const seconds = () => `${Math.round((Date.now() - t0) / 100) / 10} s`;
+      for (let i = 0; ; i++) {
+        try {
+          await sees(b, answer);
+          return i ? `Google showed it after ${seconds()}` : "";
+        } catch (e) {
+          // An answer the step already has does not change by waiting, and neither does a missing permission.
+          if (!b.op || lacking(e, granted) || i >= opts.waits.length || opts.stop?.now) throw i ? new Error(`${scrub(e)} (after ${seconds()})`) : e;
+          await new Promise((done) => setTimeout(done, opts.waits[i]));
+        }
+      }
+    };
+    /** The Chat steps start by making a space, so without the permission to delete it none of them run. */
+    const noChat = granted?.includes(SCOPE.chatDelete)
+      ? undefined
+      : granted
+        ? "needs permission chat.delete, which this sign-in does not have: the test space could not be removed"
+        : "the sign-in does not say whether it has the permission chat.delete: the test space might not be removable";
     try {
       /** What a step makes and later removes, if anything. */
       const makes = (s: Step): string | undefined => {
@@ -538,8 +616,9 @@ async function checkAccount(client: Client, account: string, write: boolean, out
       };
       for (const s of steps) {
         if (opts.stop?.now) { rec(s.op, "not run", 0, "stopped by Ctrl-C"); continue; }
-        const lacking = s.needs.find((k) => c[k] === undefined);
-        if (lacking) { rec(s.op, "skipped", 0, `needs ${lacking}, which an earlier step did not make`); continue; }
+        if (noChat && s.op.startsWith("chat_")) { rec(s.op, "skipped", 0, noChat); continue; }
+        const absent = s.needs.find((k) => c[k] === undefined);
+        if (absent) { rec(s.op, "skipped", 0, `needs ${absent}, which an earlier step did not make`); continue; }
         const t0 = Date.now();
         let answered = false;
         sent.change = false;
@@ -553,19 +632,13 @@ async function checkAccount(client: Client, account: string, write: boolean, out
             if (item) item.gone = key === s.gone;
           }
           s.then?.(answer, c, h);
-          if (s.back) {
-            try { await sees(s.back(c), answer); } catch (e) {
-              if (opts.retryMs <= 0) throw e;
-              await new Promise((done) => setTimeout(done, opts.retryMs));
-              await sees(s.back(c), answer);
-            }
-          }
-          rec(s.op, "ok", Date.now() - t0);
+          rec(s.op, "ok", Date.now() - t0, s.back ? await settles(s.back(c), answer) : "");
         } catch (e) {
           if (e instanceof NoId) lost.push(e.kind);
           const kind = answered || !sent.change ? undefined : makes(s);
           if (kind && !unsure.includes(kind)) unsure.push(kind);
-          rec(s.op, "failed", Date.now() - t0, scrub(e));
+          const why = lacking(e, granted);
+          rec(s.op, why ? "skipped" : "failed", Date.now() - t0, why ?? scrub(e));
         }
       }
     } finally {
@@ -591,16 +664,18 @@ async function checkAccount(client: Client, account: string, write: boolean, out
     out(`${r.status.padEnd(7)}  ${op.padEnd(width)}  ${String(r.ms).padStart(6)} ms${r.msg ? `  ${r.msg}` : ""}`);
   }
   const left = items.filter((i) => !i.gone);
-  for (const i of left) out(`left behind  ${i.kind}  ${c[i.key]}`);
+  for (const i of left) out(`left behind  ${i.kind}  ${c[i.key]}${i.key === "nspace" ? "  (remove it with --account and --remove-space <this id>)" : ""}`);
   for (const kind of lost) out(`left behind  ${kind}  (id unknown; look for the title "${T}")`);
   for (const kind of unsure) out(`may be left behind  ${kind}  (the call failed; look for the title "${T}")`);
+  const missing = granted && (loadConfig().readOnly ? READ_ONLY_SCOPES : SCOPES).filter((s) => !granted.includes(s)).map(shortScopeName);
+  if (missing?.length) out(`missing permissions  ${missing.join(", ")}  (one new sign-in adds them all: ${reauthCommand(scrub(account))})`);
   if (write) out(`items made ${items.length}, removed ${items.length - left.length}${lost.length ? `, ${lost.length} with no id` : ""}`);
   out(`${counts.ok} ok, ${counts.failed} failed, ${counts.skipped} skipped, ${counts["not run"]} not run, ${OPS().length} operations`);
   return { counts, bad: counts.failed > 0 || left.length > 0 || lost.length > 0 || opts.stop?.now === true };
 }
 
 /** Runs the check as `argv` says (without the node and script words), printing through `out`; returns the exit code. */
-export async function runLiveCheck(argv: string[], out: (line: string) => void = console.log, opts: Options = { retryMs: 1500 }): Promise<number> {
+export async function runLiveCheck(argv: string[], out: (line: string) => void = console.log, opts: Options = { waits: [1500, 3000, 6000, 12_000, 24_000] }): Promise<number> {
   if (argv.includes("--help") || argv.includes("-h")) {
     out(USAGE);
     return 0;
@@ -611,7 +686,9 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
   const all = take("--all-accounts");
   const at = rest.indexOf("--account");
   const named = at >= 0 ? rest.splice(at, 2)[1] : undefined;
-  if (rest.length || (all ? named !== undefined : !named)) {
+  const removing = rest.indexOf("--remove-space");
+  const leftover = removing >= 0 ? rest.splice(removing, 2)[1] ?? "" : undefined;
+  if (rest.length || (all ? named !== undefined : !named) || (leftover !== undefined && (!leftover || all || write))) {
     out(USAGE);
     return 2;
   }
@@ -644,6 +721,7 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
   process.once("SIGINT", onInterrupt);
   const unwatch = watchChanges();
   try {
+    if (leftover !== undefined) return await removeSpace(client, named!, leftover, out);
     if (write) {
       const offered = new Set((await client.listTools()).tools.map((t) => t.name));
       const hidden = buildSteps("").map((s) => s.op).filter((n) => !offered.has(n));

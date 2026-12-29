@@ -285,7 +285,7 @@ cd "$env:USERPROFILE\multi-google-mcp"; npm run add-account -- --account work
 
 It adds `--read-only` or `--config <path>` when the config in use needs them. On the connector's computer the new sign-in is also copied into the connector's store, unless `--config` named some other file or only one of the two is read-only (the command then says so); with no `config.json` there, the command takes the OAuth client from the store. Per [Google](https://developers.google.com/identity/protocols/oauth2), a refresh token stops working when: the project is External with publishing status "Testing" (it expires in 7 days); it goes unused for six months; the password changes and the token has Gmail scopes; more than 100 live tokens exist for the account and client; or an administrator limits it.
 
-`npm run live:check -- --account <name>` tries every read operation on a real account and changes nothing; adding `--write` also tries the rest on items it creates and removes (mail and Drive items go to the Trash). It uses the sign-ins in `config.json`, not the connector's store. Ctrl-C stops it and still removes what it made.
+`npm run live:check -- --account <name>` tries every read operation on a real account and changes nothing; adding `--write` also tries the rest on items it creates and removes (mail and Drive items go to the Trash). It uses the sign-ins in `config.json`, not the connector's store. Ctrl-C stops it and still removes what it made. It names the permissions a sign-in lacks. Without `chat.delete` it skips the Chat writes, because it could not remove the space they make; once a new sign-in has it, `--account <name> --remove-space <id>` deletes a space an earlier run left behind.
 
 ---
 
