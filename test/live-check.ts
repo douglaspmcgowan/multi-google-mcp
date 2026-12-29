@@ -8,7 +8,7 @@
  *   npm run live:check -- --account personal --remove-space <id>    removes a Chat space an earlier run left behind
  *
  * One line per operation: ok, failed, skipped or not run, its name, milliseconds, and Google's message for a failure.
- * Nothing from the account is printed. Exit 1 when anything failed or an item could not be removed.
+ * Nothing from the account is printed but its label, in the sign-in command. Exit 1 when anything failed or an item could not be removed.
  * The file name keeps it out of `npm test`; the proof against a fake Google is in the pull request.
  */
 import { resolve } from "node:path";
