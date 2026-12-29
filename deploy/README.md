@@ -1,7 +1,7 @@
 # Remote connector host (SYSTEMATICCHAOS)
 
 Runs multi-google as a remote MCP server that claude.ai and Claude Code cloud sessions add as a custom connector.
-Only Google accounts listed in `ALLOWED_EMAILS` can sign in. Stdio mode (`npm start`) is unchanged.
+Only Google accounts listed in `ALLOWED_EMAILS` can sign in. Stdio mode (`npm start`) offers the same four tools.
 
 All commands are PowerShell 7.
 
@@ -67,7 +67,7 @@ All three, and `store:migrate`, are safe while the server runs: each write takes
 
 ## What runs
 
-- Tools: the connector offers the four [compact tools](../README.md#compact-and-full-tool-sets). For the full list, set the User variable `MULTI_GOOGLE_TOOLSET=full` and restart the task.
+- Tools: the [four tools](../README.md#four-tools-or-the-full-list); the User variable `MULTI_GOOGLE_TOOLSET=full` (restart the task) gives the full list.
 - Limits: a Google request with no answer fails after 60 s (30 min for uploads); `/mcp` accepts 15 MB.
 - Scheduled Task `multi-google-connector`: S4U (runs whether or not you are signed in, no stored password), triggered at logon and every 5 minutes, one instance at a time, restarts every minute on failure. After a reboot the connector is back within 5 minutes with no one signed in. Until 2026-11-25 it was an interactive logon task and stayed down after a reboot until someone signed in.
 - Server: `node dist/index.js --http` on `127.0.0.1:47887` only. `Start-Connector.ps1` turns the Funnel mount (`https:443 /`) on only once node itself owns that socket and off whenever node exits, so nothing else on the port is ever published. Install and uninstall touch only that mount, and only while it points at the connector's port.
@@ -85,7 +85,7 @@ All three, and `store:migrate`, are safe while the server runs: each write takes
 | `MULTI_GOOGLE_PUBLIC_BASE_URL` | Funnel origin, set by the installer |
 | `MULTI_GOOGLE_SIGNIN_CLIENT_ID` | public id of the Web sign-in client, set by the installer; HTTP mode refuses to start without it |
 | `ALLOWED_EMAILS` | comma list of Google accounts allowed to sign in; removing one ends its grants on the next call or refresh |
-| `MULTI_GOOGLE_TOOLSET` | `compact` (default for the connector) or `full` |
+| `MULTI_GOOGLE_TOOLSET` | `full` for the [full list](../README.md#four-tools-or-the-full-list); unset, the four tools |
 | `MULTI_GOOGLE_PORT` | default 47887. Generic `PORT` / `PUBLIC_BASE_URL` are ignored |
 | `MULTI_GOOGLE_STORE`, `MULTI_GOOGLE_AUDIT_LOG` | optional path overrides |
 

@@ -67,12 +67,11 @@ test("operations that reach others, change access, forward mail, transfer or del
   for (const t of everything) if (!t.readOnly && /_(delete|remove|send|share|unshare)(_|$)/.test(t.name) && t.name !== "contacts_remove_from_group") assert.equal(t.access, "send_share_delete", t.name);
 });
 
-test("the setting picks the toolset: compact for remote, full for local, one variable switches back", async () => {
-  assert.equal(resolveToolset({}, true), "compact");
-  assert.equal(resolveToolset({}, false), "full");
-  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: "full" }, true), "full");
-  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: "compact" }, false), "compact");
-  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: "nonsense" }, true), "compact");
+test("the setting picks the toolset: compact by default, one variable gives the full list", async () => {
+  assert.equal(resolveToolset({}), "compact");
+  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: "compact" }), "compact");
+  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: "nonsense" }), "compact");
+  assert.equal(resolveToolset({ MULTI_GOOGLE_TOOLSET: " Full " }), "full");
   const full = await remoteServer({ MULTI_GOOGLE_TOOLSET: "full" });
   assert.equal((await full.client.listTools()).tools.length, everything.length);
 });

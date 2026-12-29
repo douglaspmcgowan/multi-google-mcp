@@ -37,14 +37,9 @@ export const allTools: ToolDef[] = [
 
 export type Toolset = "compact" | "full";
 
-/**
- * MULTI_GOOGLE_TOOLSET=compact|full picks the tool list; unset (or anything
- * else) means compact for the remote connector and full for stdio. Pure.
- */
-export function resolveToolset(env: Record<string, string | undefined>, remote: boolean): Toolset {
-  const v = (env.MULTI_GOOGLE_TOOLSET ?? "").trim().toLowerCase();
-  if (v === "compact" || v === "full") return v;
-  return remote ? "compact" : "full";
+/** MULTI_GOOGLE_TOOLSET=full lists every operation as its own tool; unset (or anything else) means compact. Pure. */
+export function resolveToolset(env: Record<string, string | undefined>): Toolset {
+  return (env.MULTI_GOOGLE_TOOLSET ?? "").trim().toLowerCase() === "full" ? "full" : "compact";
 }
 
 /** The account list, as one more operation beside the module tools. */
@@ -87,7 +82,7 @@ function errorResult(args: any, error: any): ToolResult {
   return { content: [{ type: "text" as const, text }], isError: true };
 }
 
-/** Builds an McpServer. Stdio passes no options and gets the full tool list unless MULTI_GOOGLE_TOOLSET says compact. */
+/** Builds an McpServer: the four compact tools, or every operation as a tool when MULTI_GOOGLE_TOOLSET=full. */
 export function createMcpServer(opts: ServerOptions = {}): McpServer {
   const server = new McpServer({ name: "multi-google", version: "1.0.0" });
 
@@ -121,7 +116,7 @@ export function createMcpServer(opts: ServerOptions = {}): McpServer {
   const allOperations = [...allTools, accountsTool(!!remote)];
   const operations = filterTools(allOperations, readOnly);
 
-  if (resolveToolset(process.env, !!remote) === "compact") {
+  if (resolveToolset(process.env) === "compact") {
     const accounts = () => {
       try {
         return getAccountNames();
