@@ -138,7 +138,7 @@ const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuf
  */
 const TRANSIENT_FILE_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 const TRANSIENT_RETRY_MS = 2_000;
-function retryTransient<T>(op: () => T): T {
+export function retryTransient<T>(op: () => T): T {
   const deadline = Date.now() + TRANSIENT_RETRY_MS;
   let wait = 10;
   for (;;) {

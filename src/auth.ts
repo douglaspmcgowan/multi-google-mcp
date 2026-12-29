@@ -1,16 +1,19 @@
 import crypto from "node:crypto";
-import { CodeChallengeMethod, OAuth2Client } from "google-auth-library";
+import { CodeChallengeMethod, OAuth2Client, type Credentials, type gaxios } from "google-auth-library";
 import http from "http";
 import { URL } from "url";
 import open from "open";
 import {
+  errorReason,
   loadConfig,
   saveConfig,
+  updateConfig,
   SCOPES,
   REDIRECT_URI,
   shortScopeName,
   type AccountTokens,
 } from "./config.js";
+import { httpStatus } from "./scopes.js";
 
 export const AUTH_PORT = 3847;
 export const START_URL = `http://localhost:${AUTH_PORT}/start`;
@@ -66,6 +69,8 @@ function redactSecrets(message: string, secrets: string[]): string {
  */
 export const requestTimeouts = { ms: 60_000, streamBodyMs: 30 * 60_000 };
 
+const isStream = (v: unknown) => typeof (v as { pipe?: unknown } | undefined)?.pipe === "function";
+
 /**
  * Ends every request this client makes (token refresh included) when Google does
  * not answer in time. The timer stops once the request resolves, so a streamed
@@ -73,7 +78,6 @@ export const requestTimeouts = { ms: 60_000, streamBodyMs: 30 * 60_000 };
  */
 function limitRequestTime(client: OAuth2Client): void {
   client.transporter.defaults.adapter = async (opts, next) => {
-    const isStream = (v: unknown) => typeof (v as { pipe?: unknown } | undefined)?.pipe === "function";
     const ms = isStream(opts.data) || isStream(opts.body) ? requestTimeouts.streamBodyMs : requestTimeouts.ms;
     const abort = new AbortController();
     const timer = setTimeout(
@@ -96,6 +100,62 @@ export function createOAuth2Client(clientId: string, clientSecret: string) {
   return new OAuth2Client(clientId, clientSecret, REDIRECT_URI);
 }
 
+interface Renewal {
+  tokens: Credentials;
+  res: gaxios.GaxiosResponse | null;
+}
+
+/** Renewals in flight, one per refresh token, shared by every client in this process. */
+const renewals = new Map<string, Promise<Renewal>>();
+
+/**
+ * One account's client. It repeats a call Google refused (401, or 403) after renewing the token,
+ * even when the stored expiry says the token is still good; it makes one renewal request however
+ * many calls need one at once; and a stream upload it cannot repeat ends with a message to run it again.
+ */
+class AccountClient extends OAuth2Client {
+  constructor(clientId: string, clientSecret: string, private readonly account: string) {
+    super({ clientId, clientSecret, redirectUri: REDIRECT_URI, forceRefreshOnFailure: true });
+  }
+
+  protected override refreshToken(refreshToken?: string | null): Promise<Renewal> {
+    if (!refreshToken) return super.refreshToken(refreshToken);
+    let renewal = renewals.get(refreshToken);
+    if (!renewal) {
+      renewal = super.refreshToken(refreshToken).finally(() => renewals.delete(refreshToken));
+      renewals.set(refreshToken, renewal);
+    }
+    return renewal.then(({ tokens, res }) => ({ tokens: { ...tokens }, res }));
+  }
+
+  protected override async requestAsync<T>(opts: gaxios.GaxiosOptions, reAuthRetried = false): Promise<gaxios.GaxiosResponse<T>> {
+    if (reAuthRetried || !isStream(opts.data)) return super.requestAsync<T>(opts, reAuthRetried);
+    try {
+      return await super.requestAsync<T>(opts, true); // true: never resend a stream that was already read
+    } catch (error) {
+      if (httpStatus(error) !== 401 || !this.credentials.refresh_token) throw error;
+      await this.refreshAccessToken(); // saved by the "tokens" listener
+      throw new Error(`The sign-in for account "${this.account}" had expired and was renewed. Nothing was uploaded. Run it again.`);
+    }
+  }
+}
+
+/**
+ * Saves a renewed token into its own account, and only while that account still holds the
+ * refresh token the renewal used: a sign-in made meanwhile is never overwritten. A failed save is
+ * reported on stderr and the call goes on with the renewed token it has.
+ */
+function saveRenewedTokens(account: string, refreshToken: string | null | undefined, renewed: Credentials): void {
+  try {
+    updateConfig((config) => {
+      const stored = config.accounts[account];
+      if (stored && stored.refresh_token === refreshToken) config.accounts[account] = { ...stored, ...renewed } as AccountTokens;
+    });
+  } catch (error) {
+    console.error(`multi-google: could not save the renewed sign-in for account "${account}" (${errorReason(error)}); the call goes on, and the next one renews again.`);
+  }
+}
+
 export function getAuthenticatedClient(accountName: string) {
   const config = loadConfig();
   if (!config.clientId || !config.clientSecret) {
@@ -107,22 +167,10 @@ export function getAuthenticatedClient(accountName: string) {
       `Account "${accountName}" not found. Available: ${Object.keys(config.accounts).join(", ") || "none"}`
     );
   }
-  const client = createOAuth2Client(config.clientId, config.clientSecret);
+  const client = new AccountClient(config.clientId, config.clientSecret, accountName);
   client.setCredentials(tokens);
   limitRequestTime(client);
-
-  // Auto-refresh tokens and persist them
-  client.on("tokens", (newTokens) => {
-    const current = loadConfig();
-    if (current.accounts[accountName]) {
-      current.accounts[accountName] = {
-        ...current.accounts[accountName],
-        ...newTokens,
-      };
-      saveConfig(current);
-    }
-  });
-
+  client.on("tokens", (renewed) => saveRenewedTokens(accountName, tokens.refresh_token, renewed));
   return client;
 }
 

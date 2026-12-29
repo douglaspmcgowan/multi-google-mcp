@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { decodeInlineFile, inlineFile, type ToolContent, type ToolDef } from "./types.js";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, withScope, type ScopeLookup } from "../scopes.js";
 
 type ChatClient = chat_v1.Chat;
 
@@ -328,7 +328,7 @@ export function createChatTools(
               results.push({ email, ok: true, membership: m.name, state: m.state });
             } catch (error) {
               const message = (error as Error)?.message ?? String(error);
-              if (/insufficient authentication scopes/i.test(message)) throw error;
+              if (/insufficient authentication scopes/i.test(message) || needsSignIn(error)) throw error;
               results.push({ email, ok: false, error: message });
             }
           }

@@ -3,7 +3,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { getAccountNames } from "../config.js";
 import { assertInlineSize, decodeInlineFile, inlineFile, inlineFileInput, type InlineFileArg, type ToolDef } from "./types.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, signInMessage, withScope, type ScopeLookup } from "../scopes.js";
 
 async function getGmail(account: string) {
   const { gmail } = await import("@googleapis/gmail");
@@ -517,7 +517,7 @@ export async function searchAll(
         );
         return [account, { results }] as const;
       } catch (e) {
-        return [account, { error: (e as Error).message }] as const;
+        return [account, { error: needsSignIn(e) ? signInMessage(account) : (e as Error).message }] as const;
       }
     })
   );

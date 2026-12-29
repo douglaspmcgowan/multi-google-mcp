@@ -13,7 +13,7 @@ import { formsTools } from "./tools/forms.js";
 import { tasksTools } from "./tools/tasks.js";
 import { contactsTools } from "./tools/contacts.js";
 import { filterTools, type ToolDef, type ToolResult } from "./tools/types.js";
-import { reauthCommand } from "./scopes.js";
+import { needsSignIn, signInMessage } from "./scopes.js";
 import { getAccountNames, isReadOnlyMode, loadConfig } from "./config.js";
 import { jsonSchemaToZod } from "./schema.js";
 import { localPathRefusal } from "./http/local-paths.js";
@@ -82,19 +82,9 @@ export interface ServerOptions {
 }
 
 function errorResult(args: any, error: any): ToolResult {
-  const message = error?.message || String(error);
-  if (message.includes("invalid_grant") || message.includes("Token has been expired")) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `Authentication expired for account "${args?.account}". Run this in PowerShell to re-authenticate:\n\n${reauthCommand(args?.account)}`,
-        },
-      ],
-      isError: true,
-    };
-  }
-  return { content: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
+  const account = accountOf(args);
+  const text = account && needsSignIn(error) ? signInMessage(account) : `Error: ${error?.message || String(error)}`;
+  return { content: [{ type: "text" as const, text }], isError: true };
 }
 
 /** Builds an McpServer. Stdio passes no options and gets the full tool list unless MULTI_GOOGLE_TOOLSET says compact. */

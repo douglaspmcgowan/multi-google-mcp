@@ -1,10 +1,66 @@
-import { loadConfig } from "./config.js";
+import path from "node:path";
+import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, getConfigPath, loadConfig } from "./config.js";
 
 const PREFIX = "https://www.googleapis.com/auth/";
 
-/** The command that re-runs consent for one account and overwrites its stored token. */
-export function reauthCommand(account: string): string {
-  return `cd "$env:USERPROFILE\\multi-google-mcp"; npm run add-account -- --account ${account}`;
+/** The config a sign-in has to write: where it is and whether its grants are read-only. */
+export interface ConfigTarget {
+  configPath: string;
+  readOnly: boolean;
+}
+
+function currentTarget(): ConfigTarget {
+  let readOnly = false;
+  try {
+    readOnly = loadConfig().readOnly === true;
+  } catch {
+    // An unreadable config is reported by the call itself.
+  }
+  return { configPath: getConfigPath(), readOnly };
+}
+
+/** One word or path as PowerShell reads it: bare when plain, else single-quoted. */
+const ps = (v: string) => (/^\w[\w.-]*$/.test(v) ? v : `'${v.replace(/'/g, "''")}'`);
+
+/**
+ * The one command that signs one account in again and overwrites its stored token. It runs from any
+ * directory and writes the config the server reads: `--read-only` and `--config` appear only when
+ * that config is read-only or is not the file the command would use anyway. Never carries a secret.
+ */
+export function reauthCommand(account: string, where: ConfigTarget = currentTarget()): string {
+  const same = (a: string, b: string) => path.resolve(a) === path.resolve(b);
+  const flags = [
+    // setup refuses --read-only against the normal config.json; a read-only config there already selects the scopes
+    where.readOnly && !same(where.configPath, DEFAULT_CONFIG_FILE) ? "--read-only" : "",
+    same(where.configPath, where.readOnly ? READONLY_CONFIG_FILE : DEFAULT_CONFIG_FILE) ? "" : `--config ${ps(where.configPath)}`,
+  ].filter(Boolean);
+  return [`cd "$env:USERPROFILE\\multi-google-mcp"; npm run add-account -- --account ${ps(account)}`, ...flags].join(" ");
+}
+
+/** The HTTP status an error carries, if any. */
+export function httpStatus(error: unknown): number | undefined {
+  const e = error as { status?: unknown; code?: unknown; response?: { status?: unknown } } | undefined;
+  return [e?.status, e?.response?.status, e?.code].map(Number).find((n) => n >= 100 && n < 600);
+}
+
+/**
+ * True when Google's answer means this account has to sign in again: it would not renew the saved
+ * token (invalid_grant, which includes a Workspace re-sign-in demand), there is no refresh token to
+ * renew it with, or it still answers 401 to a renewed one. A wrong OAuth client (invalid_client) is
+ * not cured by signing in.
+ */
+export function needsSignIn(error: unknown): boolean {
+  const message = (error as { message?: string } | undefined)?.message ?? String(error);
+  if (/invalid_client/.test(message)) return false;
+  return /invalid_grant|Token has been expired|No refresh token is set|No access, refresh token/i.test(message) || httpStatus(error) === 401;
+}
+
+/** What a caller is told when `needsSignIn` holds: the account, what Google did, the one step, no restart. */
+export function signInMessage(account: string, where?: ConfigTarget): string {
+  return (
+    `Google refused to renew the sign-in for account "${account}". ` +
+    `Run this in PowerShell, then repeat the request; no restart is needed:\n\n${reauthCommand(account, where)}`
+  );
 }
 
 export class ScopeError extends Error {
@@ -12,7 +68,7 @@ export class ScopeError extends Error {
     const names = needed.map((s) => s.replace(PREFIX, "")).join(" or ");
     super(
       `Re-auth needed: account "${account}" was authorized before scope ${names} was added. ` +
-        `Run in PowerShell: ${reauthCommand(account)}  — then restart the MCP server. ` +
+        `Run in PowerShell: ${reauthCommand(account)}  Then repeat the request; no restart is needed. ` +
         "The Google Cloud project must also have the matching API enabled."
     );
     this.name = "ScopeError";

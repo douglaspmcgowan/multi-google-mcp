@@ -9,7 +9,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpServer } from "../server.js";
-import { setConfigBackend } from "../config.js";
+import { setConfigBackend, type ConfigBackend } from "../config.js";
 import { configureDriveDownloadLinks, takeDriveDownloadLink } from "../tools/drive-transfer.js";
 import { EncryptedStore } from "./store.js";
 import { BINDING_COOKIE, BINDING_COOKIE_OPTIONS, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
@@ -89,6 +89,15 @@ export function fileAuditor(file: string): (e: AuditEntry) => void {
   };
 }
 
+/** Tools read Google tokens from the encrypted store; a change to one account runs under the store's file lock. */
+export function storeBackend(store: EncryptedStore): ConfigBackend {
+  return {
+    load: () => structuredClone(store.data.google),
+    save: (c) => store.update((s) => void (s.google = c)),
+    update: (fn) => store.update((s) => fn(s.google)),
+  };
+}
+
 export interface ConnectorAppOptions {
   store: EncryptedStore;
   publicBaseUrl: string;
@@ -111,10 +120,7 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
   const google = opts.google ?? googleSignIn(opts.signInClientId);
 
   // Tools read Google tokens from the encrypted store, never from config.json.
-  setConfigBackend({
-    load: () => structuredClone(store.data.google),
-    save: (c) => store.update((s) => void (s.google = c)),
-  });
+  setConfigBackend(storeBackend(store));
 
   const provider = new ConnectorOAuthProvider({ store, resourceUrl, allowedEmails: opts.allowedEmails, now: opts.now });
   const app = express();

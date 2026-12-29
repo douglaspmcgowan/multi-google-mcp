@@ -1,6 +1,6 @@
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, signInMessage, withScope, type ScopeLookup } from "../scopes.js";
 import type { ToolDef } from "./types.js";
 
 export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
@@ -264,7 +264,7 @@ export async function queryFreeBusy(
         busy: merged.map((i) => ({ start: new Date(i.start).toISOString(), end: new Date(i.end).toISOString() })),
       };
     } catch (e) {
-      perAccount[account] = { error: (e as Error).message };
+      perAccount[account] = { error: needsSignIn(e) ? signInMessage(account) : (e as Error).message };
     }
   }
   const free = computeFreeWindows(allBusy, timeMin, timeMax, args.min_minutes ?? 30, args.working_hours);
