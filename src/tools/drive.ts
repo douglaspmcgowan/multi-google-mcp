@@ -83,7 +83,7 @@ function bodyFor(html: string | undefined, text: string | undefined): string | u
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 export function createDriveTools(

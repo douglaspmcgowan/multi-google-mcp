@@ -525,7 +525,7 @@ export async function searchAll(
 }
 
 const text = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
 const acct = { type: "string" as const, description: "Account label" };
 const draftProps = {
@@ -775,7 +775,7 @@ const baseGmailTools: ToolDef[] = [
         })
       );
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(messages, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(messages) }] };
     },
   },
   {
@@ -845,7 +845,7 @@ const baseGmailTools: ToolDef[] = [
         labels: res.data.labelIds,
       };
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(email, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(email) }] };
     },
   },
   {
@@ -939,7 +939,7 @@ const baseGmailTools: ToolDef[] = [
       const gmail = await getGmail(args.account);
       const res = await gmail.users.labels.list({ userId: "me" });
       const labels = (res.data.labels || []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(labels, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(labels) }] };
     },
   },
 ];
@@ -1350,9 +1350,9 @@ export function createGmailExtraTools(
       name: "gmail_list_filters",
       readOnly: true,
       access: "read",
-      description: `List the account's filters (criteria and actions with ids). Needs the gmail.settings.basic scope. ${acc()}`,
+      description: `List the account's filters (criteria and actions with ids). ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listFilters(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listFilters(g)),
     },
     {
       name: "gmail_create_filter",
@@ -1393,7 +1393,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `Read the auto-reply (vacation responder) settings. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => getVacation(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getVacation(g)),
     },
     {
       name: "gmail_set_vacation",
@@ -1421,7 +1421,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `List send-as aliases with display name, verification status and current signature. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listSendAs(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listSendAs(g)),
     },
     {
       name: "gmail_update_signature",
