@@ -155,8 +155,16 @@ function toCrlf(text: string): string {
   return text.replace(/\r\n|\r|\n/g, CRLF);
 }
 
-/** Build an RFC 5322 message for drafts: plain text, optional forwarded block and attachments. Pure; no network. */
+/** A line break in an address would add a header of the caller's choosing (a Bcc, for one). */
+function assertOneLine(name: string, value: string | undefined): void {
+  if (value && /[\r\n]/.test(value)) throw new Error(`${name} must not contain a line break.`);
+}
+
+/** Build an RFC 5322 message for drafts and sends: plain text, optional forwarded block and attachments. Pure; no network. */
 export function buildDraftMime(input: DraftMimeInput): string {
+  assertOneLine("to", input.to);
+  assertOneLine("cc", input.cc);
+  assertOneLine("bcc", input.bcc);
   let text = input.body;
   if (input.forward) {
     const f = input.forward;
@@ -872,11 +880,7 @@ const baseGmailTools: ToolDef[] = [
     handler: async (args: { account: string; to: string; subject: string; body: string; cc?: string; bcc?: string }) => {
       const gmail = await getGmail(args.account);
 
-      let headers = `To: ${args.to}\nSubject: ${args.subject}\nContent-Type: text/plain; charset=utf-8\n`;
-      if (args.cc) headers += `Cc: ${args.cc}\n`;
-      if (args.bcc) headers += `Bcc: ${args.bcc}\n`;
-
-      const raw = Buffer.from(`${headers}\n${args.body}`).toString("base64url");
+      const raw = Buffer.from(buildDraftMime({ to: args.to, subject: args.subject, body: args.body, cc: args.cc, bcc: args.bcc }), "utf-8").toString("base64url");
 
       const res = await gmail.users.messages.send({
         userId: "me",

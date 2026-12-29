@@ -62,6 +62,7 @@ const HOSTS: Record<string, string> = {
   people: "people.googleapis.com",
   meet: "meet.googleapis.com",
   content: "lh3.googleusercontent.com",
+  oauth: "oauth2.googleapis.com",
 };
 
 /** `{name}` matches one path segment without a colon; `{name*}` also allows colons (a Sheets range). */
@@ -760,5 +761,7 @@ export function newFakeGoogle(): FakeGoogle {
   addPeople(g);
   addChat(g);
   addForms(g);
+  // A renewal of a sign-in: the token every account gets when Google refused its token.
+  g.route("POST", "oauth", "/token", () => ({ access_token: "tok-renewed", expires_in: 3600, token_type: "Bearer" }));
   return g;
 }

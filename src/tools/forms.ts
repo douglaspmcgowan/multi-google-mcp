@@ -446,6 +446,8 @@ export function createFormsTools(
             fields: "files(id,name,modifiedTime,webViewLink)",
             orderBy: "modifiedTime desc",
             pageSize: Math.min(args.max_results ?? 25, 1000),
+            supportsAllDrives: true,
+            includeItemsFromAllDrives: true,
           } as never);
           const files = (res.data.files ?? []) as unknown[];
           return asText({ count: files.length, forms: files });

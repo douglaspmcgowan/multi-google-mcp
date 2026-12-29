@@ -177,6 +177,8 @@ test("forms_list asks Drive for form files only", async () => {
     fields: "files(id,name,modifiedTime,webViewLink)",
     orderBy: "modifiedTime desc",
     pageSize: 5,
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
   });
   assert.deepEqual(out, { count: 1, forms: [{ id: "F1", name: "Survey" }] });
 });
