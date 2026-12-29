@@ -525,7 +525,7 @@ export async function searchAll(
 }
 
 const text = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
 const acct = { type: "string" as const, description: "Account label" };
 const draftProps = {
@@ -726,6 +726,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Search emails in a specific Google account. ${accountDescription()}`,
     output: [
       '[].id: string',
+      '[].thread_id: string',
       '[].subject: string',
       '[].from: string',
       '[].to: string',
@@ -766,6 +767,7 @@ const baseGmailTools: ToolDef[] = [
           const get = (name: string) => headers.find((h) => h.name === name)?.value || "";
           return {
             id: msg.id,
+            thread_id: full.data.threadId ?? msg.threadId,
             subject: get("Subject"),
             from: get("From"),
             to: get("To"),
@@ -775,7 +777,7 @@ const baseGmailTools: ToolDef[] = [
         })
       );
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(messages, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(messages) }] };
     },
   },
   {
@@ -785,6 +787,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Read a specific email by ID. ${accountDescription()}`,
     output: [
       'id: string',
+      'thread_id?: string',
       'subject: string',
       'from: string',
       'to: string',
@@ -835,6 +838,7 @@ const baseGmailTools: ToolDef[] = [
 
       const email = {
         id: res.data.id,
+        thread_id: res.data.threadId,
         subject: get("Subject"),
         from: get("From"),
         to: get("To"),
@@ -845,7 +849,7 @@ const baseGmailTools: ToolDef[] = [
         labels: res.data.labelIds,
       };
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(email, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(email) }] };
     },
   },
   {
@@ -939,7 +943,7 @@ const baseGmailTools: ToolDef[] = [
       const gmail = await getGmail(args.account);
       const res = await gmail.users.labels.list({ userId: "me" });
       const labels = (res.data.labels || []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(labels, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(labels) }] };
     },
   },
 ];

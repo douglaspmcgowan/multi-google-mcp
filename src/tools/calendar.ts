@@ -304,7 +304,7 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: FreeBusyArgs) => {
       const result = await queryFreeBusy(getCalendar, getAccountNames(), args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     },
   },
   {
@@ -367,7 +367,7 @@ export const calendarTools: ToolDef[] = [
         attendees: e.attendees?.map((a) => ({ email: a.email, response: a.responseStatus })),
       }));
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(events, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(events) }] };
     },
   },
   {
@@ -401,16 +401,7 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: EventOptions & { account: string; summary: string; start: string; end: string; calendar_id?: string; send_updates?: SendUpdates }) => {
       const cal = await getCalendar(args.account);
-      const res = await insertEvent(cal, args);
-      const link = meetLink(res.data);
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Event created: "${res.data.summary}" (${res.data.htmlLink})${link ? ` Meet: ${link}` : ""}`,
-          },
-        ],
-      };
+      return asText(describeEvent((await insertEvent(cal, args)).data));
     },
   },
   {
@@ -441,11 +432,7 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: EventOptions & { account: string; event_id: string; calendar_id?: string; send_updates?: SendUpdates }) => {
       const cal = await getCalendar(args.account);
-      const res = await patchEvent(cal, args);
-      const link = meetLink(res.data);
-      return {
-        content: [{ type: "text" as const, text: `Event updated: "${res.data.summary}"${link ? ` Meet: ${link}` : ""}` }],
-      };
+      return asText(describeEvent((await patchEvent(cal, args)).data));
     },
   },
   {
@@ -532,13 +519,13 @@ export const calendarTools: ToolDef[] = [
         primary: c.primary || false,
         accessRole: c.accessRole,
       }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(calendars, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(calendars) }] };
     },
   },
 ];
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 function describeEvent(e: any) {
