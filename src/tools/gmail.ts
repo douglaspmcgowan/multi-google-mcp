@@ -3,7 +3,7 @@ import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { getAccountNames } from "../config.js";
 import { assertInlineSize, decodeInlineFile, inlineFile, inlineFileInput, type InlineFileArg, type ToolDef } from "./types.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, signInMessage, withScope, type ScopeLookup } from "../scopes.js";
 
 async function getGmail(account: string) {
   const { gmail } = await import("@googleapis/gmail");
@@ -155,8 +155,16 @@ function toCrlf(text: string): string {
   return text.replace(/\r\n|\r|\n/g, CRLF);
 }
 
-/** Build an RFC 5322 message for drafts: plain text, optional forwarded block and attachments. Pure; no network. */
+/** A line break in an address would add a header of the caller's choosing (a Bcc, for one). */
+function assertOneLine(name: string, value: string | undefined): void {
+  if (value && /[\r\n]/.test(value)) throw new Error(`${name} must not contain a line break.`);
+}
+
+/** Build an RFC 5322 message for drafts and sends: plain text, optional forwarded block and attachments. Pure; no network. */
 export function buildDraftMime(input: DraftMimeInput): string {
+  assertOneLine("to", input.to);
+  assertOneLine("cc", input.cc);
+  assertOneLine("bcc", input.bcc);
   let text = input.body;
   if (input.forward) {
     const f = input.forward;
@@ -517,7 +525,7 @@ export async function searchAll(
         );
         return [account, { results }] as const;
       } catch (e) {
-        return [account, { error: (e as Error).message }] as const;
+        return [account, { error: needsSignIn(e) ? signInMessage(account) : (e as Error).message }] as const;
       }
     })
   );
@@ -525,7 +533,7 @@ export async function searchAll(
 }
 
 const text = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
 const acct = { type: "string" as const, description: "Account label" };
 const draftProps = {
@@ -726,6 +734,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Search emails in a specific Google account. ${accountDescription()}`,
     output: [
       '[].id: string',
+      '[].thread_id: string',
       '[].subject: string',
       '[].from: string',
       '[].to: string',
@@ -766,6 +775,7 @@ const baseGmailTools: ToolDef[] = [
           const get = (name: string) => headers.find((h) => h.name === name)?.value || "";
           return {
             id: msg.id,
+            thread_id: full.data.threadId ?? msg.threadId,
             subject: get("Subject"),
             from: get("From"),
             to: get("To"),
@@ -775,7 +785,7 @@ const baseGmailTools: ToolDef[] = [
         })
       );
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(messages, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(messages) }] };
     },
   },
   {
@@ -785,6 +795,7 @@ const baseGmailTools: ToolDef[] = [
     description: `Read a specific email by ID. ${accountDescription()}`,
     output: [
       'id: string',
+      'thread_id?: string',
       'subject: string',
       'from: string',
       'to: string',
@@ -835,6 +846,7 @@ const baseGmailTools: ToolDef[] = [
 
       const email = {
         id: res.data.id,
+        thread_id: res.data.threadId,
         subject: get("Subject"),
         from: get("From"),
         to: get("To"),
@@ -845,7 +857,7 @@ const baseGmailTools: ToolDef[] = [
         labels: res.data.labelIds,
       };
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(email, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(email) }] };
     },
   },
   {
@@ -868,11 +880,7 @@ const baseGmailTools: ToolDef[] = [
     handler: async (args: { account: string; to: string; subject: string; body: string; cc?: string; bcc?: string }) => {
       const gmail = await getGmail(args.account);
 
-      let headers = `To: ${args.to}\nSubject: ${args.subject}\nContent-Type: text/plain; charset=utf-8\n`;
-      if (args.cc) headers += `Cc: ${args.cc}\n`;
-      if (args.bcc) headers += `Bcc: ${args.bcc}\n`;
-
-      const raw = Buffer.from(`${headers}\n${args.body}`).toString("base64url");
+      const raw = Buffer.from(buildDraftMime({ to: args.to, subject: args.subject, body: args.body, cc: args.cc, bcc: args.bcc }), "utf-8").toString("base64url");
 
       const res = await gmail.users.messages.send({
         userId: "me",
@@ -939,7 +947,7 @@ const baseGmailTools: ToolDef[] = [
       const gmail = await getGmail(args.account);
       const res = await gmail.users.labels.list({ userId: "me" });
       const labels = (res.data.labels || []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(labels, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(labels) }] };
     },
   },
 ];
@@ -1350,9 +1358,9 @@ export function createGmailExtraTools(
       name: "gmail_list_filters",
       readOnly: true,
       access: "read",
-      description: `List the account's filters (criteria and actions with ids). Needs the gmail.settings.basic scope. ${acc()}`,
+      description: `List the account's filters (criteria and actions with ids). ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listFilters(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listFilters(g)),
     },
     {
       name: "gmail_create_filter",
@@ -1393,7 +1401,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `Read the auto-reply (vacation responder) settings. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => getVacation(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getVacation(g)),
     },
     {
       name: "gmail_set_vacation",
@@ -1421,7 +1429,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `List send-as aliases with display name, verification status and current signature. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listSendAs(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listSendAs(g)),
     },
     {
       name: "gmail_update_signature",

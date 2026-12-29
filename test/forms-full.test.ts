@@ -177,6 +177,8 @@ test("forms_list asks Drive for form files only", async () => {
     fields: "files(id,name,modifiedTime,webViewLink)",
     orderBy: "modifiedTime desc",
     pageSize: 5,
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
   });
   assert.deepEqual(out, { count: 1, forms: [{ id: "F1", name: "Survey" }] });
 });
@@ -215,23 +217,38 @@ test("forms_update_settings sends quiz and email collection with their masks", a
 
 test("forms_update_item, forms_move_item and forms_delete_item send the exact request", async () => {
   const calls: Call[] = [];
-  const tools = createFormsTools(fakeForms(calls), () => [], newToken, () => ({}) as never) as Tool[];
-  const item = { title: "Renamed", questionItem: { question: { required: false, textQuestion: { paragraph: true } } } };
-  await handler(tools, "forms_update_item")({ account: "b", form_id: "F1", index: 2, item, update_mask: "title,questionItem.question.textQuestion" });
-  assert.deepEqual(calls[0].req.requestBody.requests[0], {
-    updateItem: { item, location: { index: 2 }, updateMask: "title,questionItem.question.textQuestion" },
-  });
-  await assert.rejects(handler(tools, "forms_update_item")({ account: "b", form_id: "F1", index: 2, item, update_mask: " " }), /update_mask/);
+  const choice = { choiceQuestion: { type: "RADIO", options: [{ value: "A" }] } };
+  const stored = { itemId: "i3", title: "Old", description: "Help", questionItem: { question: { questionId: "q3", required: true, ...choice } } };
+  const tools = createFormsTools(fakeForms(calls, { items: [{}, {}, stored] }), () => [], newToken, () => ({}) as never) as Tool[];
+  const update = async (item: object, update_mask: string) => {
+    await handler(tools, "forms_update_item")({ account: "b", form_id: "F1", index: 2, item, update_mask });
+    assert.deepEqual(calls.splice(0).map((c) => c.method === "get" || c.req.requestBody.requests[0].updateItem), [
+      true, { item: sent, location: { index: 2 }, updateMask: update_mask },
+    ]);
+  };
+  // Only a title: the item goes with its own kind, or Google refuses it.
+  let sent: object = { ...stored, title: "Renamed" };
+  await update({ title: "Renamed" }, "title");
+  // A new question type replaces the old one; the id, and what the mask does not name, stay.
+  sent = { ...stored, title: "Renamed", questionItem: { question: { questionId: "q3", required: true, textQuestion: { paragraph: true } } } };
+  await update({ title: "Renamed", question_item: { question: { required: false, text_question: { paragraph: true } } } }, "title,question_item.question.text_question");
+  // A named field that is left out is cleared.
+  const { description: _gone, ...rest } = stored;
+  sent = rest;
+  await update({}, "description");
+  await assert.rejects(handler(tools, "forms_update_item")({ account: "b", form_id: "F1", index: 9, item: {}, update_mask: "title" }), /3 items/);
+  calls.length = 0;
+  await assert.rejects(handler(tools, "forms_update_item")({ account: "b", form_id: "F1", index: 2, item: {}, update_mask: " " }), /update_mask/);
 
   await handler(tools, "forms_move_item")({ account: "b", form_id: "F1", from_index: 3, to_index: 0 });
-  assert.deepEqual(calls[1].req.requestBody.requests[0], {
+  assert.deepEqual(calls[0].req.requestBody.requests[0], {
     moveItem: { originalLocation: { index: 3 }, newLocation: { index: 0 } },
   });
   await assert.rejects(handler(tools, "forms_move_item")({ account: "b", form_id: "F1", from_index: -1, to_index: 0 }), /non-negative/);
 
   await handler(tools, "forms_delete_item")({ account: "b", form_id: "F1", index: 4 });
-  assert.deepEqual(calls[2].req.requestBody.requests[0], { deleteItem: { location: { index: 4 } } });
-  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].req.requestBody.requests[0], { deleteItem: { location: { index: 4 } } });
+  assert.equal(calls.length, 2);
 });
 
 test("forms_watch_create sends a SCHEMA or RESPONSES watch on a full Pub/Sub topic name", async () => {

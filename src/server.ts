@@ -13,7 +13,7 @@ import { formsTools } from "./tools/forms.js";
 import { tasksTools } from "./tools/tasks.js";
 import { contactsTools } from "./tools/contacts.js";
 import { filterTools, type ToolDef, type ToolResult } from "./tools/types.js";
-import { reauthCommand } from "./scopes.js";
+import { needsSignIn, signInMessage } from "./scopes.js";
 import { getAccountNames, isReadOnlyMode, loadConfig } from "./config.js";
 import { jsonSchemaToZod } from "./schema.js";
 import { localPathRefusal } from "./http/local-paths.js";
@@ -37,14 +37,9 @@ export const allTools: ToolDef[] = [
 
 export type Toolset = "compact" | "full";
 
-/**
- * MULTI_GOOGLE_TOOLSET=compact|full picks the tool list; unset (or anything
- * else) means compact for the remote connector and full for stdio. Pure.
- */
-export function resolveToolset(env: Record<string, string | undefined>, remote: boolean): Toolset {
-  const v = (env.MULTI_GOOGLE_TOOLSET ?? "").trim().toLowerCase();
-  if (v === "compact" || v === "full") return v;
-  return remote ? "compact" : "full";
+/** MULTI_GOOGLE_TOOLSET=full lists every operation as its own tool; unset (or anything else) means compact. Pure. */
+export function resolveToolset(env: Record<string, string | undefined>): Toolset {
+  return (env.MULTI_GOOGLE_TOOLSET ?? "").trim().toLowerCase() === "full" ? "full" : "compact";
 }
 
 /** The account list, as one more operation beside the module tools. */
@@ -82,22 +77,12 @@ export interface ServerOptions {
 }
 
 function errorResult(args: any, error: any): ToolResult {
-  const message = error?.message || String(error);
-  if (message.includes("invalid_grant") || message.includes("Token has been expired")) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: `Authentication expired for account "${args?.account}". Run this in PowerShell to re-authenticate:\n\n${reauthCommand(args?.account)}`,
-        },
-      ],
-      isError: true,
-    };
-  }
-  return { content: [{ type: "text" as const, text: `Error: ${message}` }], isError: true };
+  const account = accountOf(args);
+  const text = account && needsSignIn(error) ? signInMessage(account) : `Error: ${error?.message || String(error)}`;
+  return { content: [{ type: "text" as const, text }], isError: true };
 }
 
-/** Builds an McpServer. Stdio passes no options and gets the full tool list unless MULTI_GOOGLE_TOOLSET says compact. */
+/** Builds an McpServer: the four compact tools, or every operation as a tool when MULTI_GOOGLE_TOOLSET=full. */
 export function createMcpServer(opts: ServerOptions = {}): McpServer {
   const server = new McpServer({ name: "multi-google", version: "1.0.0" });
 
@@ -131,7 +116,7 @@ export function createMcpServer(opts: ServerOptions = {}): McpServer {
   const allOperations = [...allTools, accountsTool(!!remote)];
   const operations = filterTools(allOperations, readOnly);
 
-  if (resolveToolset(process.env, !!remote) === "compact") {
+  if (resolveToolset(process.env) === "compact") {
     const accounts = () => {
       try {
         return getAccountNames();

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildEventBody, toEventTime, calendarTools, createCalendarExtraTools, insertEvent, patchEvent } from "../src/tools/calendar.js";
+import { OAuth2Client } from "google-auth-library";
+import { setConfigBackend } from "../src/config.js";
 import { ScopeError } from "../src/scopes.js";
 
 function fake() {
@@ -111,6 +113,23 @@ test("insertEvent and patchEvent send conferenceDataVersion only with add_meet",
   assert.deepEqual(seen[2].requestBody.recurrence, ["RRULE:FREQ=DAILY"]);
 });
 
+test("create and update return the event id, link and Meet link (issue 7708)", async (t) => {
+  setConfigBackend({
+    load: () => ({ clientId: "id", clientSecret: "s", accounts: { one: { access_token: "fake", refresh_token: "fake", token_type: "Bearer", expiry_date: Date.now() + 3600_000, scope: FULL } } }),
+    save: () => {},
+  });
+  t.after(() => setConfigBackend(undefined));
+  const event = { id: "e7", summary: "S", start: { date: "2026-10-06" }, end: { date: "2026-10-07" }, htmlLink: "https://calendar.google.com/e7", hangoutLink: "https://meet.google.com/aaa" };
+  t.mock.method(OAuth2Client.prototype, "request", async () => ({ data: event, status: 200, headers: {} }));
+  for (const [name, args] of [["calendar_create_event", { summary: "S", start: "2026-10-06", end: "2026-10-07" }], ["calendar_update_event", { event_id: "e7", summary: "S" }]] as const) {
+    const tool = calendarTools.find((x) => x.name === name)!;
+    const out = JSON.parse((await tool.handler({ account: "one", ...args } as any)).content[0].text as string);
+    assert.equal(out.id, "e7", name);
+    assert.equal(out.html_link, event.htmlLink, name);
+    assert.equal(out.meet_link, event.hangoutLink, name);
+  }
+});
+
 test("list_events accepts q", () => {
   const list = calendarTools.find((t) => t.name === "calendar_list_events")!;
   assert.ok("q" in list.inputSchema.properties);
@@ -202,6 +221,13 @@ test("scope refusal: calendar-level tools need the full scope, event tools accep
   assert.equal((await eventsOnly.call("calendar_get_event", { event_id: "e1" })).id, "e1");
   const none = build(() => ["https://www.googleapis.com/auth/drive"]);
   await assert.rejects(() => none.call("calendar_get_event", { event_id: "e1" }), ScopeError);
+  const readonly = build(() => ["https://www.googleapis.com/auth/calendar.readonly"]);
+  for (const [name, args] of [["get_event", { event_id: "e1" }], ["search_events", { query: "x" }], ["list_instances", { event_id: "e1" }], ["list_colors", {}], ["get_settings", {}]] as const) {
+    await assert.doesNotReject(() => readonly.call(`calendar_${name}`, args), name);
+  }
+  await assert.rejects(() => readonly.call("calendar_list_acl", {}), ScopeError);
+  await assert.rejects(() => readonly.call("calendar_quick_add", { text: "x" }), ScopeError);
+  await assert.rejects(() => readonly.call("calendar_move_event", { event_id: "e1", destination: "c2" }), ScopeError);
   const full = build(() => [FULL]);
   assert.ok(await full.call("calendar_list_acl", {}));
 });

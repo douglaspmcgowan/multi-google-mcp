@@ -17,6 +17,7 @@ test("every path-like tool argument is in the remote refusal list", () => {
 
 test("refusal fires only when a local path is supplied", () => {
   assert.match(localPathRefusal("drive_download", { destination_path: "/tmp/x" })!, /Refused/);
+  assert.match(localPathRefusal("drive_download", { destination_path: "/tmp/x" })!, /node dist\/index\.js call drive_download/, "names the way that needs no local server");
   assert.match(localPathRefusal("gmail_send", { attachment_paths: ["/etc/passwd"] })!, /attachment_paths/);
   assert.equal(localPathRefusal("gmail_send", { attachment_paths: [] }), undefined);
   assert.equal(localPathRefusal("gmail_search", { query: "x" }), undefined);

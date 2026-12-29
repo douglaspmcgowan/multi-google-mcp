@@ -6,6 +6,9 @@ import { fileURLToPath } from "url";
 import {
   loadConfig,
   saveConfig,
+  updateConfig,
+  resolveConfigPath,
+  READONLY_CONFIG_FILE,
   getConfigPath,
   setConfigPath,
   resolveSetupConfigPath,
@@ -15,6 +18,7 @@ import {
   SCOPES,
 } from "./config.js";
 import { runOAuthFlow } from "./auth.js";
+import { storeClient, syncAccountToStore } from "./store-cli.js";
 
 // Created on first use so importing this module (tests) opens no stdin handle.
 let rlInstance: readline.Interface | undefined;
@@ -191,6 +195,24 @@ export function parseSetupArgs(argv: string[]): SetupArgs {
   };
 }
 
+/**
+ * After a sign-in on a normal config (config.json, config.readonly.json, or the file MULTI_GOOGLE_CONFIG names):
+ * the same account into the connector's encrypted store, when there is one. A sign-in on any other --config
+ * file stays there: its "work" may be a different Google account.
+ */
+export function finishSignIn(label: string, env: Record<string, string | undefined> = process.env, log: (line: string) => void = console.log): void {
+  if (![resolveConfigPath(env), READONLY_CONFIG_FILE].includes(getConfigPath())) return;
+  const line = syncAccountToStore(loadConfig(), label, env);
+  if (line) log(`  ${line}`);
+}
+
+/** When the config has no OAuth client, copies the connector's into it. False when the store has none either. */
+export function takeClientFromStore(env: Record<string, string | undefined> = process.env): boolean {
+  const client = storeClient(env);
+  if (client) updateConfig((config) => void Object.assign(config, client));
+  return client !== undefined;
+}
+
 /** Scopes this run requests: the read-only list when asked or when the config is read-only. */
 export function scopesForRun(readOnlyFlag: boolean, config: { readOnly?: boolean }): string[] {
   return readOnlyFlag || config.readOnly === true ? READ_ONLY_SCOPES : SCOPES;
@@ -236,6 +258,7 @@ async function addAccount(): Promise<void> {
     timeoutSeconds: args.timeoutSeconds,
   });
   console.log(`\n  Account "${label}" connected successfully! Granted: ${granted.join(", ")}\n`);
+  finishSignIn(label);
 }
 
 function registerWithClaudeCode(): void {
@@ -275,18 +298,21 @@ function projectRoot(): string {
 
 async function reauthAccount(label: string, args: SetupArgs): Promise<void> {
   const config = loadConfig();
-  if (!config.clientId || !config.clientSecret) {
+  const hasClient = Boolean(config.clientId && config.clientSecret);
+  if (!hasClient && !storeClient()) {
     console.error("  No OAuth credentials found. Run `npm run setup` first.");
     process.exit(1);
   }
   const scopes = scopesForRun(args.readOnly, config);
-  const verb = config.accounts[label] ? "Re-authorizing" : "Connecting";
+  const existing = Boolean(config.accounts[label]);
+  const verb = existing ? "Re-authorizing" : "Connecting";
   const kind = scopes === READ_ONLY_SCOPES ? "read-only" : "current";
   console.log(`\n  ${verb} account "${label}" with the ${kind} scope list...`);
   if (args.dryRun) {
     console.log("  --dry-run: stopping before the browser sign-in.\n");
     return;
   }
+  if (!hasClient) takeClientFromStore();
   const granted = await runOAuthFlow(label, {
     scopes,
     noOpen: args.noOpen,
@@ -295,7 +321,8 @@ async function reauthAccount(label: string, args: SetupArgs): Promise<void> {
     timeoutSeconds: args.timeoutSeconds,
   });
   console.log(`\n  Account "${label}" authorized. Granted: ${granted.join(", ") || "(none reported)"}`);
-  console.log(`  Restart the MCP server (restart Claude Code) to use it.\n`);
+  finishSignIn(label);
+  console.log(`  No restart is needed; the next request uses it.${existing ? "" : " Restart Claude Code only to list it in the tool descriptions."}\n`);
 }
 
 async function main() {

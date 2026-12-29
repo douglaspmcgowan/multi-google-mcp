@@ -107,7 +107,8 @@ if ($PSCmdlet.ShouldProcess($TaskName, 'Register Scheduled Task (S4U; at logon a
     (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5))
   )
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
-  $settings = New-ScheduledTaskSettingsSet -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+  # Task Scheduler defaults to 7 (below normal). On 2026-12-28 the server ran that way with 12 of 131 MB in RAM and hung for up to 38 s.
+  $settings = New-ScheduledTaskSettingsSet -Priority 4 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { getConfigPath } from "./config.js";
+import { errorReason, getConfigPath, type Config } from "./config.js";
 import { EncryptedStore, DEFAULT_STORE_FILE, STORE_KEY_ENV, storeKeyFile } from "./http/store.js";
 import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
 
@@ -13,6 +13,9 @@ import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient 
  *      read-modify-write of the store.
  * No command prints a key, a token or a secret.
  */
+
+/** The encrypted store file: MULTI_GOOGLE_STORE, else the default. */
+const storeFileOf = (env: Record<string, string | undefined> = process.env) => env.MULTI_GOOGLE_STORE || DEFAULT_STORE_FILE;
 
 /** One line per registered client: id, status, name, registration time, live-token flag. Never a secret. */
 export function listClients(store: EncryptedStore, now: number = Date.now()): string[] {
@@ -62,7 +65,42 @@ export function migrateConfig(configFile: string, store: EncryptedStore): string
   return names;
 }
 
-export function keygen(force: boolean, storeFile: string = process.env.MULTI_GOOGLE_STORE || DEFAULT_STORE_FILE): void {
+/**
+ * After a sign-in: puts that one account into the connector's encrypted store (MULTI_GOOGLE_STORE or the
+ * default file), so the connector has the new token too. Done only when the store holds the same OAuth
+ * client, since a refresh token works only with its own. Returns what to tell the user, or undefined when
+ * there is no store file.
+ */
+export function syncAccountToStore(config: Config, account: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const file = storeFileOf(env);
+  if (!fs.existsSync(file)) return undefined;
+  const migrate = "Run: npm run store:migrate";
+  try {
+    const store = EncryptedStore.open(file, env);
+    // A read-only store takes read-only sign-ins only, and the other way round.
+    const readOnly = store.data.google.readOnly === true;
+    if (readOnly !== (config.readOnly === true)) {
+      return `The connector's encrypted store (${file}) is ${readOnly ? "read-only and this sign-in is not" : "not read-only and this sign-in is"}, so "${account}" was not copied and the connector keeps its own sign-in.`;
+    }
+    if (store.data.google.clientId !== config.clientId) {
+      return `The connector's encrypted store (${file}) holds a different OAuth client, so "${account}" was not copied and the connector still has the old sign-in. ${migrate}`;
+    }
+    store.update((s) => void (s.google.accounts = { ...s.google.accounts, [account]: config.accounts[account] }));
+    return `The connector's encrypted store (${file}) now has account "${account}" too.`;
+  } catch (e) {
+    return `The connector's encrypted store (${file}) could not be opened (${errorReason(e)}), so the connector still has the old sign-in. ${migrate}`;
+  }
+}
+
+/** The OAuth client the connector's store holds, or undefined when there is no store or no client in it. */
+export function storeClient(env: Record<string, string | undefined> = process.env): Pick<Config, "clientId" | "clientSecret"> | undefined {
+  const file = storeFileOf(env);
+  if (!fs.existsSync(file)) return undefined;
+  const { clientId, clientSecret } = EncryptedStore.open(file, env).data.google;
+  return clientId && clientSecret ? { clientId, clientSecret } : undefined;
+}
+
+export function keygen(force: boolean, storeFile: string = storeFileOf()): void {
   // The connector prefers the key file, so a new variable beside it would be ignored and confuse the CLI.
   if (fs.existsSync(storeKeyFile(storeFile))) {
     console.log(`The store key is in ${storeKeyFile(storeFile)}. To replace it, first undo the move (deploy/README.md, Store key: Move-StoreKey.ps1 -Undo -Execute).`);
@@ -98,13 +136,13 @@ function main(): void {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === "keygen") return keygen(rest.includes("--force"));
   if (cmd === "migrate") {
-    const file = process.env.MULTI_GOOGLE_STORE || DEFAULT_STORE_FILE;
+    const file = storeFileOf();
     const names = migrateConfig(getConfigPath(), EncryptedStore.open(file));
     console.log(`Migrated ${names.length} account(s) (${names.join(", ")}) and the OAuth client into ${file}. config.json is unchanged; the stdio server keeps using it.`);
     return;
   }
   if (cmd === "clients") {
-    const file = process.env.MULTI_GOOGLE_STORE || DEFAULT_STORE_FILE;
+    const file = storeFileOf();
     console.log(clientsCommand(EncryptedStore.open(file), rest[0] ?? "", rest[1]));
     return;
   }

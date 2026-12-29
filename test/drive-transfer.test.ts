@@ -259,3 +259,17 @@ test("drive_transfer decodes legacy ZIP entry names as CP437", async () => {
   await tool.handler({ account: "p", operation: "unzip", file_id: "archive" });
   assert.equal(calls.at(-1).request.requestBody.name, "café.txt");
 });
+
+test("an unzip that stops part way names the folder it already made", async () => {
+  const drive = fakeDrive(zip([{ name: "a.txt", data: "a" }, { name: "b.txt", data: "b" }]));
+  const create = drive.files.create;
+  drive.files.create = async (request: any) => {
+    if (request.requestBody.name === "b.txt") throw Object.assign(new Error("Quota exceeded."), { status: 403 });
+    return create(request);
+  };
+  const tool = createDriveTransferTool(() => drive as never);
+  await assert.rejects(
+    () => tool.handler({ account: "p", operation: "unzip", file_id: "archive" }),
+    (e: any) => e.status === 403 && /^Quota exceeded\. /.test(e.message) && /folder "photos" \(id-1\).*1 of 2 files/.test(e.message)
+  );
+});

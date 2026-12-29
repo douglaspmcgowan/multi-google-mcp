@@ -1,6 +1,8 @@
+import crypto from "node:crypto";
 import fs from "fs";
 import path from "path";
 import os from "os";
+import { retryTransient, withFileLock } from "./http/store.js";
 
 const CONFIG_DIR = path.join(os.homedir(), ".config", "multi-google-mcp");
 /** The normal (write-capable) config. Never the target of a read-only consent. */
@@ -58,6 +60,8 @@ function ensureConfigDir(): void {
 export interface ConfigBackend {
   load(): Config;
   save(config: Config): void;
+  /** Applies `fn` to the latest config and saves it as one step, under the backend's own lock. */
+  update?(fn: (config: Config) => void): void;
 }
 let backend: ConfigBackend | undefined;
 
@@ -77,8 +81,37 @@ export function loadConfig(): Config {
 export function saveConfig(config: Config): void {
   if (backend) return backend.save(config);
   ensureConfigDir();
-  fs.writeFileSync(configFile, JSON.stringify(config, null, 2));
-  fs.chmodSync(configFile, 0o600); // restrict permissions — tokens are sensitive
+  // Written beside the file and renamed over it, so another process never reads half a file.
+  // Mode 0600: tokens are sensitive.
+  const tmp = `${configFile}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(config, null, 2), { mode: 0o600 });
+  try {
+    retryTransient(() => fs.renameSync(tmp, configFile));
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** True when the server keeps its sign-ins in the encrypted store (the connector), not in a config file. */
+export const hasConfigBackend = () => backend !== undefined;
+
+/** Changes the latest config and saves it as one step, under the backend's lock or the file's. */
+export function updateConfig(fn: (config: Config) => void): void {
+  if (backend?.update) return backend.update(fn);
+  const change = () => {
+    const config = loadConfig();
+    fn(config);
+    saveConfig(config);
+  };
+  if (backend) return change();
+  ensureConfigDir();
+  withFileLock(configFile, change);
+}
+
+/** Why an error happened, safe to print: a JSON syntax error quotes the file, and the file holds tokens. */
+export function errorReason(error: unknown): string {
+  return error instanceof SyntaxError ? "unreadable data" : (error as Error)?.message ?? String(error);
 }
 
 export function getAccountNames(): string[] {

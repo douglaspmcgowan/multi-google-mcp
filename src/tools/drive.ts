@@ -83,7 +83,7 @@ function bodyFor(html: string | undefined, text: string | undefined): string | u
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 export function createDriveTools(
@@ -306,12 +306,12 @@ export function createDriveTools(
           const meta = await inlineMeta(drive, args.file_id);
           if (meta.size == null) throw new Error(`${meta.name} is a Google-native file (${meta.mimeType}); use drive_export.`);
           assertInlineSize(Number(meta.size), meta.name);
-          const res = await drive.files.get({ fileId: args.file_id, alt: "media" }, { responseType: "arraybuffer" });
+          const res = await drive.files.get({ fileId: args.file_id, alt: "media", supportsAllDrives: true }, { responseType: "arraybuffer" });
           return inlineFile(`gdrive://${args.file_id}`, meta.name, meta.mimeType, Buffer.from(res.data as unknown as ArrayBuffer), { fileId: args.file_id });
         }
         fs.mkdirSync(path.dirname(args.destination_path), { recursive: true });
         const res = await drive.files.get(
-          { fileId: args.file_id, alt: "media" },
+          { fileId: args.file_id, alt: "media", supportsAllDrives: true },
           { responseType: "stream" }
         );
         await pipeline(res.data as unknown as Readable, fs.createWriteStream(args.destination_path));

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SCOPES } from "../dist/config.js";
+import { DEFAULT_CONFIG_FILE, SCOPES } from "../dist/config.js";
 import { ScopeError, reauthCommand, requireScope, translateScopeError } from "../dist/scopes.js";
 import { createCommentTools } from "../dist/tools/comments.js";
 import { createChatTools, spaceName } from "../dist/tools/chat.js";
@@ -41,7 +41,10 @@ test("a token without the scope fails with the exact re-auth command, not a cras
   assert.doesNotThrow(() => requireScope("x", [`${A}chat.spaces`], () => undefined), "unknown scope list defers to Google");
   const translated = translateScopeError(new Error("Request had insufficient authentication scopes."), "work", [`${A}chat.messages`]);
   assert.ok(translated instanceof ScopeError);
-  assert.equal(reauthCommand("work"), 'cd "$env:USERPROFILE\\multi-google-mcp"; npm run add-account -- --account work');
+  assert.equal(
+    reauthCommand("work", { configPath: DEFAULT_CONFIG_FILE, readOnly: false }),
+    'cd "$env:USERPROFILE\\multi-google-mcp"; npm run add-account -- --account work'
+  );
 });
 
 test("comment tools send fields masks and use replies action=resolve", async () => {

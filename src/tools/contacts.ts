@@ -1,7 +1,7 @@
 import type { people_v1 } from "@googleapis/people";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { grantedScopes, needsSignIn, withScope, type ScopeLookup } from "../scopes.js";
 import type { ToolDef } from "./types.js";
 
 type PeopleClient = people_v1.People;
@@ -17,7 +17,7 @@ const READ_MASK = "names,emailAddresses,phoneNumbers";
 const FULL_MASK = "names,emailAddresses,phoneNumbers,organizations,biographies,memberships";
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 function toDetail(person: people_v1.Schema$Person | undefined) {
@@ -442,6 +442,7 @@ export function createContactsTools(
             const persons = await withScope(args.account, scope, lookup, fn);
             contacts.push(...persons.map((p) => toContact(p, source)));
           } catch (e) {
+            if (needsSignIn(e)) throw e; // the account, not one source: the caller's answer names the step
             failures++;
             firstError ??= e;
             warnings.push(`${source}: ${(e as Error).message}`);
@@ -452,7 +453,7 @@ export function createContactsTools(
           content: [
             {
               type: "text" as const,
-              text: JSON.stringify(warnings.length ? { contacts, warnings } : { contacts }, null, 2),
+              text: JSON.stringify(warnings.length ? { contacts, warnings } : { contacts }),
             },
           ],
         };

@@ -71,7 +71,7 @@ export function assertInlineSize(bytes: number, name: string): void {
   if (bytes > INLINE_MAX_BYTES) {
     throw new Error(
       `${name} is ${bytes} bytes, over the ${INLINE_MAX_BYTES}-byte inline limit. ` +
-        `Pass a destination path on the local (stdio) server, or share the file by link (drive_set_link_sharing).`
+        `To save it to disk, run the operation in a shell with a local path (node dist/index.js call <operation> '<json>'), or share the file by link (drive_set_link_sharing).`
     );
   }
 }
@@ -84,7 +84,7 @@ export function inlineFile(uri: string, name: string, mimeType: string, data: Bu
     : { uri, mimeType, blob: data.toString("base64") };
   return {
     content: [
-      { type: "text", text: JSON.stringify({ name, mimeType, byteCount: data.length, inline: true, ...extra }, null, 2) },
+      { type: "text", text: JSON.stringify({ name, mimeType, byteCount: data.length, inline: true, ...extra }) },
       { type: "resource", resource },
     ],
   };

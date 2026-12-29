@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { EncryptedStore, LOCK_STALE_MS, parseStoreKey } from "../src/http/store.js";
+import { EncryptedStore, LOCK_STALE_MS, parseStoreKey, withFileLock } from "../src/http/store.js";
 import { clientsCommand, migrateConfig } from "../src/store-cli.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mgm-store-"));
@@ -100,6 +100,18 @@ test("a stale lock left by a crashed process is broken", () => {
   fs.utimesSync(`${file}.lock`, old, old);
   s.update((st) => void (st.google.clientId = "after-stale-lock"));
   assert.equal(s.data.google.clientId, "after-stale-lock");
+});
+
+test("a folder that cannot be written ends in the file error, not an endless wait", (t) => {
+  const file = path.join(tmp(), "config.json");
+  const open = fs.openSync;
+  let tries = 0;
+  t.mock.method(fs, "openSync", ((...a: Parameters<typeof fs.openSync>) => {
+    if (String(a[0]) !== `${file}.lock`) return open(...a);
+    if (++tries > 1000) throw new Error("still trying after 1000 attempts");
+    throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+  }) as typeof fs.openSync);
+  assert.throws(() => withFileLock(file, () => assert.fail("ran without the lock")), /EACCES/);
 });
 
 test("clients CLI: list, approve, revoke (revoke kills its codes and tokens)", () => {

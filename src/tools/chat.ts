@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { decodeInlineFile, inlineFile, type ToolContent, type ToolDef } from "./types.js";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, withScope, type ScopeLookup } from "../scopes.js";
 
 type ChatClient = chat_v1.Chat;
 
@@ -26,7 +26,7 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 /** Accepts "spaces/AAA", "AAA", or a chat.google.com room URL. */
@@ -328,7 +328,7 @@ export function createChatTools(
               results.push({ email, ok: true, membership: m.name, state: m.state });
             } catch (error) {
               const message = (error as Error)?.message ?? String(error);
-              if (/insufficient authentication scopes/i.test(message)) throw error;
+              if (/insufficient authentication scopes/i.test(message) || needsSignIn(error)) throw error;
               results.push({ email, ok: false, error: message });
             }
           }
@@ -474,24 +474,25 @@ export function createChatTools(
         withScope(args.account, NEEDS.spacesWrite, scopes, async () => {
           const mask: string[] = [];
           const body: Record<string, unknown> = {};
-          const details: Record<string, unknown> = {};
+          const name = spaceName(args.space);
+          const chat = await getClient(args.account);
           if (args.display_name !== undefined) {
             if (!args.display_name.trim()) throw new Error("display_name is empty");
             body.displayName = args.display_name.trim();
             mask.push("displayName");
           }
-          if (args.description !== undefined) {
-            details.description = args.description;
-            mask.push("spaceDetails.description");
-          }
-          if (args.guidelines !== undefined) {
-            details.guidelines = args.guidelines;
-            mask.push("spaceDetails.guidelines");
+          if (args.description !== undefined || args.guidelines !== undefined) {
+            // Google changes the two only together, so the one not passed is sent as it is now.
+            const both = args.description !== undefined && args.guidelines !== undefined;
+            const now = both ? undefined : ((await chat.spaces.get({ name } as never)).data as chat_v1.Schema$Space).spaceDetails;
+            body.spaceDetails = {
+              description: args.description ?? now?.description ?? "",
+              guidelines: args.guidelines ?? now?.guidelines ?? "",
+            };
+            mask.push("spaceDetails");
           }
           if (!mask.length) throw new Error("pass display_name, description or guidelines");
-          if (Object.keys(details).length) body.spaceDetails = details;
-          const chat = await getClient(args.account);
-          const res = await chat.spaces.patch({ name: spaceName(args.space), updateMask: mask.join(","), requestBody: body } as never);
+          const res = await chat.spaces.patch({ name, updateMask: mask.join(","), requestBody: body } as never);
           return asText(summarizeSpace(res.data as chat_v1.Schema$Space));
         }),
     },
@@ -1126,7 +1127,7 @@ export function createChatTools(
               summary.push(JSON.parse((one.content[0] as { text: string }).text));
               resources.push(one.content[1]);
             }
-            return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }, ...resources] };
+            return { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...resources] };
           }
           const destDir = args.dest_dir;
           mkdirSync(destDir, { recursive: true });
