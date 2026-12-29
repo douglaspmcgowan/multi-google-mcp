@@ -28,6 +28,9 @@ param(
   [ValidatePattern('^(/[a-z0-9-]+)?$')][string]$PublicPath = '',
   [string]$ConfigDir,
   [string]$AllowedEmails,
+  # S4U runs with no one signed in; Windows lets only an elevated shell register it. Interactive needs no elevation and
+  # runs only while the user is signed in.
+  [ValidateSet('S4U', 'Interactive')][string]$LogonMode = 'S4U',
   [string]$TaskName = ('multi-google-connector' + $PublicPath.Replace('/', '-')),
   # Public id (not a secret) of the Google Web application client that signs connector users in.
   [string]$SignInClientId = '307531147351-smh5oaqjhbsf64pmrc2ko4gjanno49bf.apps.googleusercontent.com'
@@ -127,21 +130,27 @@ $startScript = Join-Path $PSScriptRoot 'Start-Connector.ps1'
 # Account name as Windows resolves it. "$env:USERDOMAIN\$env:USERNAME" is WORKGROUP\<user> on a non-domain
 # (Microsoft-account) login, which Register-ScheduledTask cannot map to a SID.
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-if ($PSCmdlet.ShouldProcess($TaskName, 'Register Scheduled Task (S4U; at logon and every 5 min; restart on failure)')) {
-  $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$startScript`" $startArgs" -WorkingDirectory $RepoPath
+if ($PSCmdlet.ShouldProcess($TaskName, "Register Scheduled Task ($LogonMode; at logon and every 5 min; restart on failure)")) {
+  $run = "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$startScript`" $startArgs"
+  $action = if ($LogonMode -eq 'S4U') {
+    New-ScheduledTaskAction -Execute $pwsh -Argument $run -WorkingDirectory $RepoPath
+  } else {
+    # On the desktop a console program opens a window; conhost --headless gives it a console without one.
+    New-ScheduledTaskAction -Execute (Join-Path $env:SystemRoot 'System32\conhost.exe') -Argument "--headless `"$pwsh`" $run" -WorkingDirectory $RepoPath
+  }
   # An Interactive task never starts after a reboot until someone signs in (2026-11-25 outage). S4U runs with no one
-  # signed in and needs no admin rights or stored password; the 5-minute repetition (IgnoreNew) restarts it after a
+  # signed in and needs no stored password; the 5-minute repetition (IgnoreNew) restarts it after a
   # reboot or a kill, since a boot trigger would need elevation.
   $trigger = @(
     (New-ScheduledTaskTrigger -AtLogOn -User $user),
     (New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 5))
   )
-  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+  $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType $LogonMode -RunLevel Limited
   # Task Scheduler defaults to 7 (below normal). On 2026-12-28 the server ran that way with 12 of 131 MB in RAM and hung for up to 38 s.
   $settings = New-ScheduledTaskSettingsSet -Priority 4 -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable `
     -MultipleInstances IgnoreNew
-  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+  Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
   Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   # The task inherits the User environment written above.
   Start-ScheduledTask -TaskName $TaskName
