@@ -84,7 +84,7 @@ export function inlineFile(uri: string, name: string, mimeType: string, data: Bu
     : { uri, mimeType, blob: data.toString("base64") };
   return {
     content: [
-      { type: "text", text: JSON.stringify({ name, mimeType, byteCount: data.length, inline: true, ...extra }, null, 2) },
+      { type: "text", text: JSON.stringify({ name, mimeType, byteCount: data.length, inline: true, ...extra }) },
       { type: "resource", resource },
     ],
   };

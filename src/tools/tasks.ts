@@ -26,7 +26,7 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 /** A bare date (YYYY-MM-DD) becomes midnight UTC, which is how Google Tasks stores a due date. */

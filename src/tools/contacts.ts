@@ -17,7 +17,7 @@ const READ_MASK = "names,emailAddresses,phoneNumbers";
 const FULL_MASK = "names,emailAddresses,phoneNumbers,organizations,biographies,memberships";
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 function toDetail(person: people_v1.Schema$Person | undefined) {
@@ -452,7 +452,7 @@ export function createContactsTools(
           content: [
             {
               type: "text" as const,
-              text: JSON.stringify(warnings.length ? { contacts, warnings } : { contacts }, null, 2),
+              text: JSON.stringify(warnings.length ? { contacts, warnings } : { contacts }),
             },
           ],
         };
