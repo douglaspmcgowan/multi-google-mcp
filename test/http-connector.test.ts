@@ -698,7 +698,18 @@ test("two connectors on one host keep their sign-in cookies and tokens apart", a
   const request = (await main.page.text()).match(/name="request" value="([^"]+)"/)![1];
   const { state, nonce } = googleParams(await startPost(request, cookie));
   const code = new URL((await callback(state, cookie, tokenFor(nonce))).headers.get("location")!).searchParams.get("code")!;
-  const { access_token } = await (await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id })).json();
+  const exchange = (at: string, body: Record<string, string>) =>
+    fetch(`${at}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": nextIp() }, body: new URLSearchParams({ client_id: client.client_id, ...body }) });
+  const codeGrant = { grant_type: "authorization_code", code, code_verifier: verifier };
+  // Naming the family address must not turn the main connector's code or refresh token into a family one.
+  assert.equal((await exchange(family, { ...codeGrant, resource: `${base}/family/mcp` })).status, 400);
+  const { access_token, refresh_token } = await (await exchange(base, codeGrant)).json();
+  const refresh = { grant_type: "refresh_token", refresh_token };
+  assert.equal((await exchange(family, { ...refresh, resource: `${base}/family/mcp` })).status, 400);
+  assert.equal((await exchange(family, refresh)).status, 400);
+  assert.equal((await exchange(base, refresh)).status, 200);
+  // A rotated refresh token takes the replay path, which must hold the same line.
+  assert.equal((await exchange(family, { ...refresh, resource: `${base}/family/mcp` })).status, 400);
   const status = async (origin: string) =>
     (await fetch(`${origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status;
   assert.equal(await status(base), 200);

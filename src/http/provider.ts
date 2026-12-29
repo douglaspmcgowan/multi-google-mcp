@@ -193,6 +193,13 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     return mine.href;
   }
 
+  /** The resource for tokens issued from a stored grant. A grant made for another connector is refused, whatever the request names. */
+  private grantResource(granted: string | undefined, requested: URL | undefined): string {
+    const mine = this.opts.resourceUrl.href;
+    if (granted && granted !== mine) throw new InvalidGrantError("Grant was not issued for this server");
+    return this.checkResource(requested) ?? mine;
+  }
+
   isEmailAllowed(email: string): boolean {
     return this.opts.allowedEmails.has(email.trim().toLowerCase());
   }
@@ -303,6 +310,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     if (!rec || rec.clientId !== client.client_id || rec.expiresAt <= this.now()) {
       throw new InvalidGrantError("Invalid or expired authorization code");
     }
+    this.grantResource(rec.resource, undefined);
     return rec;
   }
 
@@ -322,7 +330,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     // Single use: consumed before any further check can fail.
     this.opts.store.update((s) => delete s.codes[sha256(code)]);
     if (redirectUri !== undefined && redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri mismatch");
-    const res = resource ? this.checkResource(resource) : rec.resource;
+    const res = this.grantResource(rec.resource, resource);
     if (!this.isEmailAllowed(rec.email)) throw new InvalidGrantError("Account no longer allowed");
     return this.issueTokens(client.client_id, rec.email, rec.scopes, res, crypto.randomUUID());
   }
@@ -378,7 +386,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       const meta = [...Object.values(s.refreshTokens), ...Object.values(s.accessTokens)].find((t) => t.family === used.family);
       if (!meta) throw new InvalidGrantError("Refresh token already used");
       if (scopes && scopes.some((x) => !meta.scopes.includes(x))) throw new InvalidGrantError("Requested scope exceeds grant");
-      const gres = resource ? this.checkResource(resource) : meta.resource;
+      const gres = this.grantResource(meta.resource, resource);
       if (!this.isEmailAllowed(meta.email)) {
         this.revokeFamily(used.family);
         throw new InvalidGrantError("Account no longer allowed");
@@ -390,7 +398,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError("Invalid or expired refresh token");
     }
     if (scopes && scopes.some((x) => !rec.scopes.includes(x))) throw new InvalidGrantError("Requested scope exceeds grant");
-    const res = resource ? this.checkResource(resource) : rec.resource;
+    const res = this.grantResource(rec.resource, resource);
     this.opts.store.update((st) => {
       delete st.refreshTokens[h];
       st.usedRefreshTokens[h] = { family: rec.family, expiresAt: rec.expiresAt, usedAt: this.now(), clientId: rec.clientId };
