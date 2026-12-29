@@ -934,7 +934,7 @@ export function createDocsTools(
         } else {
           // As typed first; then with Markdown marks taken off both sides, since docs_read_markdown prints a bold heading as **text**.
           const typed = (s: string) => s.trim().toLowerCase();
-          const plain = (s: string) => parseInline(s.trim().replace(/^#{1,6}\s+/, "")).text.replace(/\s+/g, " ").trim().toLowerCase();
+          const plain = (s: string) => parseInline(s.trim().replace(/^#{1,6}\s+/, "").replace(/\*{3}(.+?)\*{3}/g, "$1")).text.replace(/\s+/g, " ").trim().toLowerCase();
           const find = (form: (s: string) => string, same: (text: string, wanted: string) => boolean) => {
             const wanted = form(args.heading!);
             return wanted ? all.filter((h) => same(form(h.text), wanted)) : [];

@@ -91,7 +91,8 @@ test("--remove-space removes a space this check made, and nothing else", async (
   const removed = (r: { google: { requests: Seen[] } }) => r.google.requests.filter((q) => q.method === "DELETE").map((q) => q.path);
   const ok = await run(t, false, mine, { args: ["--remove-space", "spaces/old"] });
   assert.deepEqual([ok.code, ok.text, removed(ok)], [0, "removed  Chat space  spaces/old", ["/v1/spaces/old"]]);
-  const other = await run(t, false, undefined, { args: ["--remove-space", "s1"] });
+  const named = (q: Seen) => (q.method === "GET" && q.path === "/v1/spaces/s1" ? { name: "spaces/s1", displayName: "multi-google live check planning team" } : undefined);
+  const other = await run(t, false, named, { args: ["--remove-space", "s1"] });
   assert.deepEqual([other.code, removed(other)], [2, []]);
   assert.match(other.text, /was not made by this check/);
   const denied = await run(t, false, mine, { args: ["--remove-space", "spaces/old"], without: [SCOPE.chatDelete] });

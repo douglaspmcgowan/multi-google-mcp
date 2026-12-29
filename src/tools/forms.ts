@@ -268,6 +268,15 @@ const ITEM_KIND_NOTE =
  * The drive scope already satisfies these methods; forms.body and
  * forms.responses.readonly are also accepted.
  */
+const camel = (key: string) => key.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase());
+
+/** The same value with question_item written questionItem, as Google answers it; Google accepts both. */
+function camelKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(camelKeys);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [camel(k), camelKeys(v)]));
+}
+
 /**
  * `current` with the fields `mask` names taken from `change`; a named field `change` leaves out is cleared. Google
  * checks the whole item it is sent, not only the masked fields, so an update of a title must still carry the item's kind.
@@ -275,9 +284,9 @@ const ITEM_KIND_NOTE =
 function withMaskedFields(current: Record<string, unknown>, change: Record<string, unknown>, mask: string): Record<string, unknown> {
   const out = structuredClone(current);
   for (const path of mask.split(",").map((m) => m.trim()).filter(Boolean)) {
-    const keys = path.split(".").map((k) => k.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase()));
+    const keys = path.split(".").map(camel);
     let to: Record<string, any> = out;
-    let from: any = change;
+    let from: any = camelKeys(change);
     for (const [i, key] of keys.entries()) {
       from = from?.[key];
       if (from === undefined) {

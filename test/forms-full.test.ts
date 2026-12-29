@@ -231,7 +231,7 @@ test("forms_update_item, forms_move_item and forms_delete_item send the exact re
   await update({ title: "Renamed" }, "title");
   // A new question type replaces the old one; the id, and what the mask does not name, stay.
   sent = { ...stored, title: "Renamed", questionItem: { question: { questionId: "q3", required: true, textQuestion: { paragraph: true } } } };
-  await update({ title: "Renamed", questionItem: { question: { required: false, textQuestion: { paragraph: true } } } }, "title,question_item.question.text_question");
+  await update({ title: "Renamed", question_item: { question: { required: false, text_question: { paragraph: true } } } }, "title,question_item.question.text_question");
   // A named field that is left out is cleared.
   const { description: _gone, ...rest } = stored;
   sent = rest;

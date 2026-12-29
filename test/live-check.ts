@@ -480,13 +480,13 @@ function lacking(e: unknown, granted: string[] | undefined): string | undefined 
 async function removeSpace(client: Client, account: string, id: string, out: (line: string) => void): Promise<number> {
   const space = spaceName(id);
   if (!grantedScopes(account)?.includes(SCOPE.chatDelete)) {
-    out(`Refused: this sign-in does not have the permission chat.delete. One new sign-in adds it: ${reauthCommand(scrub(account))}`);
+    out(`Refused: this sign-in does not have the permission chat.delete. One new sign-in adds it: ${reauthCommand(account)}`);
     return 2;
   }
   try {
     const found = await call(client, "chat_get_space", { account, space });
-    if (!String(found.displayName).startsWith(`${TITLE} `)) {
-      out(`Refused: ${space} was not made by this check (its title does not begin with "${TITLE}"). Nothing was removed.`);
+    if (!new RegExp(`^${TITLE} \\d{8}T\\d{6}Z$`).test(String(found.displayName))) {
+      out(`Refused: ${space} was not made by this check (its title is not "${TITLE} <UTC time>"). Nothing was removed.`);
       return 2;
     }
     await call(client, "chat_delete_space", { account, space });
@@ -599,7 +599,9 @@ async function checkAccount(client: Client, account: string, write: boolean, out
         } catch (e) {
           // An answer the step already has does not change by waiting, and neither does a missing permission.
           if (!b.op || lacking(e, granted) || i >= opts.waits.length || opts.stop?.now) throw i ? new Error(`${scrub(e)} (after ${seconds()})`) : e;
-          await new Promise((done) => setTimeout(done, opts.waits[i]));
+          const until = Date.now() + opts.waits[i];
+          // In short pieces, so Ctrl-C does not wait for the whole pause.
+          while (Date.now() < until && !opts.stop?.now) await new Promise((done) => setTimeout(done, Math.min(200, until - Date.now())));
         }
       }
     };
@@ -632,7 +634,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
             if (item) item.gone = key === s.gone;
           }
           s.then?.(answer, c, h);
-          rec(s.op, "ok", Date.now() - t0, s.back ? await settles(s.back(c), answer) : "");
+          const note = s.back ? await settles(s.back(c), answer) : "";
+          rec(s.op, "ok", Date.now() - t0, note);
         } catch (e) {
           if (e instanceof NoId) lost.push(e.kind);
           const kind = answered || !sent.change ? undefined : makes(s);
@@ -668,7 +671,7 @@ async function checkAccount(client: Client, account: string, write: boolean, out
   for (const kind of lost) out(`left behind  ${kind}  (id unknown; look for the title "${T}")`);
   for (const kind of unsure) out(`may be left behind  ${kind}  (the call failed; look for the title "${T}")`);
   const missing = granted && (loadConfig().readOnly ? READ_ONLY_SCOPES : SCOPES).filter((s) => !granted.includes(s)).map(shortScopeName);
-  if (missing?.length) out(`missing permissions  ${missing.join(", ")}  (one new sign-in adds them all: ${reauthCommand(scrub(account))})`);
+  if (missing?.length) out(`missing permissions  ${missing.join(", ")}  (one new sign-in adds them all: ${reauthCommand(account)})`);
   if (write) out(`items made ${items.length}, removed ${items.length - left.length}${lost.length ? `, ${lost.length} with no id` : ""}`);
   out(`${counts.ok} ok, ${counts.failed} failed, ${counts.skipped} skipped, ${counts["not run"]} not run, ${OPS().length} operations`);
   return { counts, bad: counts.failed > 0 || left.length > 0 || lost.length > 0 || opts.stop?.now === true };
