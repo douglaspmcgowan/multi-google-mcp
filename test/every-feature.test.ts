@@ -10,10 +10,12 @@ import fs from "node:fs";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { requestTimeouts } from "../src/auth.js";
 import { RUN_TOOLS } from "../src/compact.js";
+import { INLINE_MAX_BYTES } from "../src/tools/types.js";
 import { configureDriveDownloadLinks } from "../src/tools/drive-transfer.js";
 import { accountsTool, allTools, createMcpServer } from "../src/server.js";
-import { newFakeGoogle, parseMime, SHEET_VALUES, ZIP_ENTRIES, type Seen } from "./fake-google.js";
+import { driveFile, error, gmailMessage, hang, newFakeGoogle, parseMime, Reply, SHEET_VALUES, ZIP_ENTRIES, type Seen } from "./fake-google.js";
 
 const operations = [...allTools, accountsTool(true)];
 
@@ -34,6 +36,8 @@ interface Row {
   answer?: (a: Answer) => void;
   /** The accounts whose tokens the requests must carry (default: the account argument). */
   accounts?: string[];
+  /** A shared-drive gap in the source this row shows: why, in a few words. The shared-drive test expects it. */
+  gap?: string;
 }
 /** One row per way of calling an operation; most have one. */
 const rows: Record<string, Row[]> = {};
@@ -63,7 +67,10 @@ function checkRequest(r: Seen, check: Check): void {
   for (const [k, want] of Object.entries(check.q ?? {})) {
     const got = r.query[k];
     if (want === undefined) assert.equal(got, undefined, `query ${k} should be absent, got ${JSON.stringify(got)}`);
-    else assert.deepEqual(got, Array.isArray(want) ? want : [want], `query ${k}`);
+    else {
+      const w = JSON.stringify(Array.isArray(want) ? want : [want]);
+      assert.equal(JSON.stringify(got), w, `query ${k}: expected ${w}, got ${JSON.stringify(got)}`);
+    }
   }
   if (check.body !== undefined) subset(r.body, check.body, "body");
   check.fn?.(r);
@@ -253,7 +260,7 @@ row("drive_get_permissions", { file_id: "file1" }, [[`GET ${DR}/files/file1/perm
 row("drive_download", { file_id: "file1" }, [`GET ${DR}/files/file1`, [`GET ${DR}/files/file1`, { q: { alt: "media" } }]], (a) => {
   assert.equal(a.json.byteCount, 12);
   assert.equal(a.content[1].resource.blob, b64("%PDF-1.4 abc"));
-});
+}, { gap: "the alt=media request omits supportsAllDrives (src/tools/drive.ts line 309)" });
 row("drive_export", { file_id: "doc1", export_mime_type: "text/plain" }, [`GET ${DR}/files/doc1`, [`GET ${DR}/files/doc1/export`, { q: { mimeType: "text/plain" } }]], (a) => assert.equal(a.content[1].resource.text, "exported text"));
 row("drive_share", { file_id: "file1", email: GUEST, role: "writer", notify: false }, [[`POST ${DR}/files/file1/permissions`, { q: { sendNotificationEmail: "false", supportsAllDrives: "true" }, body: { type: "user", role: "writer", emailAddress: GUEST } }]], (a) => assert.equal(a.json.permissionId, "p-new"));
 row("drive_unshare", { file_id: "file1", permission_id: "p1" }, [[`DELETE ${DR}/files/file1/permissions/p1`, { q: { supportsAllDrives: "true" } }]], (a) => assert.equal(a.json.removed, true));
@@ -439,7 +446,7 @@ row("forms_create", { title: "Survey", description: "Quick survey", questions: [
 row("forms_create", { title: "Draft", publish: false }, [[`POST ${FM}`, { q: { unpublished: "true" }, body: { info: { title: "Draft", documentTitle: "Draft" } } }]], (a) => assert.deepEqual([a.json.formId, a.json.published], ["form-new", false]));
 row("forms_set_publish_settings", { form_id: "form1", published: true, accepting_responses: false }, [[`POST ${FM}/form1:setPublishSettings`, { body: PUBLISH(false) }]], (a) => assert.equal(a.json.formId, "form1"));
 row("forms_responder_url", { form_id: "form1" }, [`GET ${FM}/form1`], (a) => assert.deepEqual([a.json.responderUri, a.json.published], ["https://docs.google.com/forms/d/e/form1/viewform", true]));
-row("forms_list", { max_results: 5 }, [[`GET ${DR}/files`, { q: { q: "mimeType = 'application/vnd.google-apps.form' and trashed = false", orderBy: "modifiedTime desc", pageSize: "5" } }]], (a) => assert.equal(a.json.count, 2));
+row("forms_list", { max_results: 5 }, [[`GET ${DR}/files`, { q: { q: "mimeType = 'application/vnd.google-apps.form' and trashed = false", orderBy: "modifiedTime desc", pageSize: "5" } }]], (a) => assert.equal(a.json.count, 2), { gap: "the list omits supportsAllDrives and includeItemsFromAllDrives (src/tools/forms.ts line 444, forms_list)" });
 row("forms_get", { form_id: "form1" }, [`GET ${FM}/form1`], (a) => assert.deepEqual(names(a.json.items, "itemId"), ["i1", "i2"]));
 row("forms_add_questions", { form_id: "form1", position: 1, questions: [{ title: "Age", type: "scale", low: 1, high: 5 }] }, [`GET ${FM}/form1`, fbatch([{ createItem: { item: { title: "Age", questionItem: { question: { required: false, scaleQuestion: { low: 1, high: 5 } } } }, location: { index: 1 } } }])], (a) => assert.deepEqual([a.json.startIndex, a.json.itemCount], [1, 3]));
 row("forms_update_info", { form_id: "form1", title: "New title", description: "New text" }, [fbatch([{ updateFormInfo: { info: { title: "New title", description: "New text" }, updateMask: "title,description" } }])], (a) => assert.ok(Array.isArray(a.json.replies)));
@@ -474,6 +481,11 @@ row("drive_transfer", { operation: "unzip", file_id: "zip1", parent_id: "folder1
 
 // ---------------------------------------------------------------------------------------------------
 
+const accessOf = new Map(operations.map((o) => [o.name, o.access]));
+const takesAccount = new Set(operations.filter((o) => o.inputSchema.properties?.account).map((o) => o.name));
+/** One operation through the compact tool of its access class, as the account `work` unless told otherwise. */
+const run = (name: string, args: Record<string, unknown> = {}, account = W) => call(RUN_TOOLS[accessOf.get(name)!], name, takesAccount.has(name) ? { account, ...args } : args);
+
 interface Ran {
   access: string;
   row: Row;
@@ -487,9 +499,8 @@ function runAll(): Promise<Map<string, Ran[]>> {
     const out = new Map<string, Ran[]>();
     for (const op of operations) {
       for (const r of rows[op.name] ?? []) {
-        const args = op.inputSchema.properties?.account ? { account: W, ...r.args } : r.args;
         fake.take();
-        const answer = await call(RUN_TOOLS[op.access], op.name, args);
+        const answer = await run(op.name, r.args);
         out.set(op.name, [...(out.get(op.name) ?? []), { access: op.access, row: r, seen: fake.take(), answer }]);
       }
     }
@@ -506,7 +517,7 @@ test("every operation has a row and every row an operation", () => {
 test("every operation sends the requests its row names, with its own account's token", async () => {
   const ran = await runAll();
   const failures: string[] = [];
-  const table = ["| operation | access | requests | result |", "|---|---|---|---|"];
+  const table = ["| operation | access | requests | result | note |", "|---|---|---|---|---|"];
   for (const op of operations) {
     for (const got of ran.get(op.name) ?? []) {
       try {
@@ -521,9 +532,277 @@ test("every operation sends the requests its row names, with its own account's t
         failures.push((e as Error).message);
       }
       const sent = got.seen.map(line).join("<br>");
-      table.push(`| ${op.name} | ${op.access} | ${sent.replace(/\|/g, "\\|")} | ${got.answer.text.slice(0, 80).replace(/[|\n]/g, " ")} |`);
+      table.push(`| ${op.name} | ${op.access} | ${sent.replace(/\|/g, "\\|")} | ${got.answer.text.slice(0, 80).replace(/[|\n]/g, " ")} | ${got.row.gap ? `shared drive gap: ${got.row.gap}` : ""} |`);
     }
   }
   if (process.env.FEATURE_TABLE) fs.writeFileSync(process.env.FEATURE_TABLE, table.join("\n") + "\n");
   assert.deepEqual(failures, []);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Two accounts
+
+test("two accounts at once: every request carries the token of the account that asked", async () => {
+  const reads = (a: string): Array<[string, Record<string, unknown>]> => [
+    ["drive_get_metadata", { file_id: `${a}-file` }],
+    ["docs_get_structure", { document_id: `${a}-doc` }],
+    ["sheets_read_range", { spreadsheet_id: `${a}-sheet`, range: "Sheet1!A1:B2" }],
+    ["slides_get_structure", { presentation_id: `${a}-deck` }],
+    ["forms_get", { form_id: `${a}-form` }],
+    ["calendar_get_event", { event_id: `${a}-event` }],
+    ["gmail_read", { message_id: `${a}-msg` }],
+    ["tasks_get", { list_id: "list1", task_id: `${a}-task` }],
+    ["chat_get_space", { space: `${a}-space` }],
+    ["contacts_get", { resource_name: `people/${a}-person` }],
+    ["meet_get_space", { space: `${a}-space` }],
+  ];
+  fake.take();
+  const answers = await Promise.all(["work", "home"].flatMap((a) => reads(a).map(async ([op, args]) => ({ a, op, got: await run(op, args, a) }))));
+  for (const { a, op, got } of answers) assert.ok(!got.isError, `${op} as ${a}: ${got.text.slice(0, 200)}`);
+  const seen = fake.take();
+  const count: Record<string, number> = { work: 0, home: 0 };
+  for (const r of seen) {
+    const owner = /\b(work|home)-/.exec(r.path)?.[1];
+    assert.ok(owner, `${line(r)} names no account`);
+    assert.equal(r.token, TOKENS[owner as keyof typeof TOKENS], `${line(r)} carried the token of the other account`);
+    count[owner]++;
+  }
+  assert.ok(count.work >= 11 && count.work === count.home, `each account sends the same requests: ${JSON.stringify(count)}`);
+});
+
+test("two accounts: each is its own mailbox, and a search over both keeps them apart", async () => {
+  const profiles = await Promise.all(["work", "home"].map((a) => run("gmail_get_profile", {}, a)));
+  assert.deepEqual(profiles.map((p) => p.json.emailAddress), ["me@example.com", "home@example.com"]);
+  const off = fake.override((r) => (r.method === "GET" && r.path === `${GM}/messages` ? { messages: [{ id: `${r.token}-1`, threadId: "t1" }] } : undefined));
+  try {
+    fake.take();
+    const a = await run("gmail_search_all", { query: "from:alice" });
+    assert.deepEqual([names(a.json.work.results), names(a.json.home.results)], [["tok-work-1"], ["tok-home-1"]]);
+    const fetched = fake.take().filter((r) => r.path.includes("/messages/tok-"));
+    assert.ok(fetched.length >= 2);
+    for (const r of fetched) assert.equal(r.token, /messages\/(tok-(?:work|home))-1/.exec(r.path)![1], `${line(r)} carried the token of the other account`);
+  } finally {
+    off();
+  }
+});
+
+test("an account that is not connected is refused before any request is sent", async () => {
+  fake.take();
+  const a = await run("drive_get_metadata", { file_id: "file1" }, "nobody");
+  assert.ok(a.isError);
+  assert.match(a.text, /Account "nobody" not found/);
+  assert.deepEqual(fake.take(), []);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Shared drives
+
+/** The Drive calls whose API takes supportsAllDrives: files and permissions. Export, revisions, comments, about and drives have no such parameter. */
+const FILE_CALL = /^\/(upload\/)?drive\/v3\/files(\/[^/]+(\/(copy|permissions(\/[^/]+)?))?)?$/;
+
+test("every Drive request for a file says supportsAllDrives, and every file list also includeItemsFromAllDrives", async () => {
+  const ran = await runAll();
+  const missing: string[] = [];
+  const stale: string[] = [];
+  const noFileCall: string[] = [];
+  for (const op of operations) {
+    const sent = (ran.get(op.name) ?? []).flatMap((x) => x.seen).filter((r) => r.host === "www.googleapis.com" && FILE_CALL.test(r.path));
+    // drive_list_revisions and drive_download_revision use only the revisions API, which has no such parameter.
+    if (op.name.startsWith("drive_") && /"(file_id|folder_id)"/.test(JSON.stringify(op.inputSchema)) && !sent.length && !/revision/.test(op.name)) noFileCall.push(op.name);
+    for (const got of ran.get(op.name) ?? []) {
+      const lacks = got.seen
+        .filter((r) => r.host === "www.googleapis.com" && FILE_CALL.test(r.path))
+        .flatMap((r) => [
+          ...(r.query.supportsAllDrives?.[0] === "true" ? [] : [`${op.name}: ${line(r)} sends no supportsAllDrives`]),
+          ...(r.method === "GET" && r.path === "/drive/v3/files" && r.query.includeItemsFromAllDrives?.[0] !== "true" ? [`${op.name}: ${line(r)} sends no includeItemsFromAllDrives`] : []),
+        ]);
+      if (got.row.gap) {
+        if (!lacks.length) stale.push(`${op.name} no longer has its gap (${got.row.gap}); remove it from the row`);
+      } else missing.push(...lacks);
+    }
+  }
+  assert.deepEqual(noFileCall, [], "Drive operations with a file or folder that sent no files or permissions request, so nothing was checked");
+  assert.deepEqual(stale, []);
+  assert.deepEqual(missing, []);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// Large answers
+
+test("a long mail thread and a big sheet range come back whole, as valid JSON", async () => {
+  const bodyOf = (i: number) => `Message ${i}\n${"Café ☕ line of text. ".repeat(70)}end ${i}`;
+  const messages = Array.from({ length: 400 }, (_, i) => {
+    const m = gmailMessage(`b${i}`, "t-big");
+    m.payload.parts[0].body.data = Buffer.from(bodyOf(i)).toString("base64url");
+    return m;
+  });
+  const cell = (row: number, col: number) => `r${row}c${col}`;
+  const values = Array.from({ length: 5000 }, (_, r) => Array.from({ length: 26 }, (_, c) => cell(r, c)));
+  const off = fake.override((r) => {
+    if (r.path === `${GM}/threads/t-big`) return { id: "t-big", messages };
+    if (r.path.startsWith("/v4/spreadsheets/sheet-big/values/")) return { range: "Sheet1!A1:Z5000", majorDimension: "ROWS", values };
+  });
+  try {
+    const thread = await run("gmail_read_thread", { thread_id: "t-big" });
+    assert.ok(!thread.isError, thread.text.slice(0, 200));
+    assert.ok(thread.text.length > 400 * 1500, `the answer is ${thread.text.length} characters`);
+    assert.equal(thread.json.length, 400);
+    thread.json.forEach((m: any, i: number) => assert.deepEqual([m.id, m.body], [`b${i}`, bodyOf(i)]));
+    const sheet = await run("sheets_read_range", { spreadsheet_id: "sheet-big", range: "Sheet1!A1:Z5000" });
+    assert.ok(!sheet.isError, sheet.text.slice(0, 200));
+    assert.deepEqual(sheet.json.values, values);
+  } finally {
+    off();
+  }
+});
+
+test("an inline download over 10 MB is refused with its reason and never fetched; one at the limit comes back whole", async () => {
+  const file = (id: string, size: number) => fake.override((r) => (r.method === "GET" && r.path === `/drive/v3/files/${id}` && r.query.alt?.[0] !== "media" ? driveFile(id, { name: `${id}.bin`, mimeType: "application/octet-stream", size: String(size) }) : undefined));
+  const exact = Buffer.alloc(INLINE_MAX_BYTES, "0123456789abcdef");
+  const offBig = file("big1", INLINE_MAX_BYTES + 1);
+  const offExact = file("exact1", INLINE_MAX_BYTES);
+  const offBytes = fake.override((r) => (r.path === "/drive/v3/files/exact1" && r.query.alt?.[0] === "media" ? new Reply(200, {}, { bytes: exact }) : undefined));
+  try {
+    fake.take();
+    const big = await run("drive_download", { file_id: "big1" });
+    assert.ok(big.isError);
+    assert.match(big.text, new RegExp(`big1\\.bin is ${INLINE_MAX_BYTES + 1} bytes, over the ${INLINE_MAX_BYTES}-byte inline limit`));
+    assert.ok(fake.take().every((r) => r.query.alt?.[0] !== "media"), "the file itself was fetched");
+    const ok = await run("drive_download", { file_id: "exact1" });
+    assert.ok(!ok.isError, ok.text.slice(0, 200));
+    assert.equal(ok.content[1].resource.blob, exact.toString("base64"));
+  } finally {
+    offBig();
+    offExact();
+    offBytes();
+  }
+  const big = await run("drive_upload", { content_base64: Buffer.alloc(INLINE_MAX_BYTES + 1).toString("base64"), name: "big.bin" });
+  assert.ok(big.isError);
+  assert.match(big.text, /over the \d+-byte inline limit/);
+});
+
+test("a long list reports its next page token and takes it back; chat messages follow the pages themselves", async () => {
+  fake.take();
+  const first = await run("drive_list_folder", { folder_id: "folder1" });
+  assert.equal(first.json.nextPageToken, "page-2");
+  const second = await run("drive_list_folder", { folder_id: "folder1", page_token: "page-2" });
+  assert.equal(second.json.nextPageToken ?? null, null);
+  assert.deepEqual(fake.take().map((r) => r.query.pageToken?.[0]), [undefined, "page-2"]);
+
+  const page = (token?: string) => (token === "p3" ? [5, 6] : token === "p2" ? [3, 4] : [1, 2]);
+  const off = fake.override((r) => {
+    if (r.path !== "/v1/spaces/s-paged/messages") return undefined;
+    const token = r.query.pageToken?.[0];
+    return { messages: page(token).map((n) => ({ name: `spaces/s-paged/messages/m${n}`, text: `Message ${n}`, createTime: "2026-10-06T10:00:00Z" })), nextPageToken: token === "p3" ? undefined : token === "p2" ? "p3" : "p2" };
+  });
+  try {
+    const all = await run("chat_list_messages", { space: "s-paged", max_results: 25 });
+    assert.deepEqual(names(all.json, "name"), [1, 2, 3, 4, 5, 6].map((n) => `spaces/s-paged/messages/m${n}`));
+    assert.deepEqual(fake.take().map((r) => r.query.pageToken?.[0]), [undefined, "p2", "p3"]);
+    const some = await run("chat_list_messages", { space: "s-paged", max_results: 3 });
+    assert.equal(some.json.length, 3);
+    assert.deepEqual(fake.take().map((r) => r.query.pageToken?.[0]), [undefined, "p2"]);
+  } finally {
+    off();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------------
+// A send
+
+/** A bug in the source that a request shows today. The check passes while the bug is there and fails once it is fixed, so the entry then goes. */
+const knownBug = (why: string, stillThere: boolean) => assert.ok(stillThere, `fixed: ${why}; remove this check`);
+
+test("a send is one request with the right recipients, subject and body", async () => {
+  const subject = "Réunion – 5 € 日本語 ☕";
+  const body = "Café ☕ 日本語\nsecond line";
+  fake.take();
+  const sent = await run("gmail_send", { to: "bob@example.com", cc: "cc1@example.com, cc2@example.com", bcc: "bcc@example.com", subject, body });
+  assert.ok(!sent.isError, sent.text);
+  const seen = fake.take();
+  assert.deepEqual(seen.map(line), [`POST ${GM}/messages/send`]);
+  const m = mime(seen[0]);
+  assert.deepEqual([m.headers.to, m.headers.cc, m.headers.bcc, m.headers.subject, m.text], ["bob@example.com", "cc1@example.com, cc2@example.com", "bcc@example.com", subject, body]);
+  knownBug("gmail_send writes the subject as raw UTF-8 (src/tools/gmail.ts line 875); gmail_draft encodes it (RFC 2047)", /[^\x00-\x7f]/.test(m.rawHead));
+});
+
+test("a draft keeps a non-ASCII subject encoded, attachment bytes intact, and a reply in its thread", async () => {
+  const bytes = Buffer.from(Array.from({ length: 256 * 40 }, (_, i) => i % 256));
+  fake.take();
+  const made = await run("gmail_draft", { to: "bob@example.com", subject: "Réunion – 日本語", body: "Café", attachments: [{ filename: "Rapport – 日本.bin", content_base64: bytes.toString("base64"), mime_type: "application/octet-stream" }] });
+  assert.ok(!made.isError, made.text);
+  const [post, ...extra] = fake.take();
+  assert.deepEqual([line(post), extra.length], [`POST ${GM}/drafts`, 0]);
+  const m = parseMime(post.body.message.raw);
+  assert.ok(!/[^\x00-\x7f]/.test(m.rawHead), "a header was written as raw UTF-8");
+  assert.deepEqual([m.headers.subject, m.text], ["Réunion – 日本語", "Café"]);
+  assert.deepEqual(m.attachments.map((x) => [x.filename, x.data.equals(bytes)]), [["Rapport – 日本.bin", true]]);
+
+  const reply = { to: "alice@example.com", subject: "Re: Subject of m1", body: "Thanks", reply_to_message_id: "m1" };
+  for (const [op, args, method] of [["gmail_draft", reply, "POST"], ["gmail_update_draft", { draft_id: "d1", ...reply }, "PUT"]] as const) {
+    const r = await run(op, args);
+    assert.ok(!r.isError, r.text);
+    const seen = fake.take();
+    assert.deepEqual(seen.map(line), [`GET ${GM}/messages/m1`, `${method} ${GM}/drafts${method === "PUT" ? "/d1" : ""}`], op);
+    const message = seen[1].body.message as { raw: string; threadId: string };
+    const h = parseMime(message.raw).headers;
+    assert.deepEqual([message.threadId, h["in-reply-to"], h.references], ["t1", "<m1@mail.example.com>", "<m0@mail.example.com> <m1@mail.example.com>"], op);
+  }
+});
+
+test("a header value with a line break cannot add a header", async () => {
+  const evil = "evil@example.com";
+  const cases: Array<[string, Record<string, unknown>, string]> = [
+    ["gmail_send", { to: "bob@example.com", subject: `Hi\nBcc: ${evil}`, body: "x" }, "src/tools/gmail.ts line 875: gmail_send writes subject unencoded"],
+    ["gmail_send", { to: `bob@example.com\nBcc: ${evil}`, subject: "Hi", body: "x" }, "src/tools/gmail.ts line 875: gmail_send writes to unchecked"],
+    ["gmail_draft", { to: `bob@example.com\nBcc: ${evil}`, subject: "Hi", body: "x" }, "src/tools/gmail.ts line 167: buildDraftMime writes to unchecked"],
+    ["gmail_draft", { to: "bob@example.com", subject: `Hi\nBcc: ${evil}`, body: "x" }, ""],
+  ];
+  for (const [op, args, bug] of cases) {
+    fake.take();
+    await run(op, args);
+    const [r] = fake.take();
+    const m = parseMime(op === "gmail_send" ? r.body.raw : r.body.message.raw);
+    if (bug) knownBug(bug, m.headers.bcc === evil);
+    else assert.equal(m.headers.bcc, undefined, `${op}: a subject with a line break added a Bcc header`);
+  }
+});
+
+test("a send that fails or times out is sent once: neither we nor the library repeat it", async () => {
+  const sends: Array<[string, Record<string, unknown>, string]> = [
+    ["gmail_send", { to: "bob@example.com", subject: "Hi", body: "x" }, `POST ${GM}/messages/send`],
+    ["gmail_send_draft", { draft_id: "d1" }, `POST ${GM}/drafts/send`],
+    ["chat_post_message", { space: "s1", text: "Hello" }, "POST /v1/spaces/s1/messages"],
+  ];
+  const attempts = async (op: string, args: Record<string, unknown>, answer: unknown) => {
+    const off = fake.override((r) => (r.method === "POST" || r.path === `${GM}/profile` ? answer : undefined));
+    try {
+      fake.take();
+      const got = await run(op, args);
+      return { got, seen: fake.take() };
+    } finally {
+      off();
+    }
+  };
+  // Control: the library does repeat a read that fails, so a single request below means something.
+  const read = await attempts("gmail_get_profile", {}, error(503, "backend gone"));
+  assert.ok(read.got.isError && read.seen.length > 1, `a failed read should be repeated; it sent ${read.seen.length}`);
+
+  for (const [op, args, key] of sends) {
+    for (const status of [500, 503, 429]) {
+      const { got, seen } = await attempts(op, args, error(status, `backend gone ${status}`));
+      assert.ok(got.isError, `${op} ${status} should be an error`);
+      assert.match(got.text, new RegExp(`backend gone ${status}`), `${op} ${status}`);
+      assert.deepEqual(seen.map(line), [key], `${op} answered ${status}`);
+    }
+    const before = requestTimeouts.ms;
+    requestTimeouts.ms = 100;
+    try {
+      const { got, seen } = await attempts(op, args, hang());
+      assert.ok(got.isError && /did not answer/.test(got.text) && /check before repeating/.test(got.text), `${op} timeout: ${got.text.slice(0, 200)}`);
+      assert.deepEqual(seen.map(line), [key], `${op} timed out`);
+    } finally {
+      requestTimeouts.ms = before;
+    }
+  }
 });

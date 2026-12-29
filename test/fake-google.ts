@@ -240,6 +240,8 @@ function toResponse(out: unknown, signal?: AbortSignal): Promise<Response> | Res
 /** A parsed RFC 5322 message as Gmail receives it in the `raw` field. */
 export interface Mime {
   headers: Record<string, string>;
+  /** The header block as sent, before any decoding. */
+  rawHead: string;
   text: string;
   attachments: Array<{ filename: string; data: Buffer }>;
 }
@@ -286,7 +288,7 @@ export function parseMime(rawBase64url: string): Mime {
       } else text += decodeBody(p.headers, p.body).toString("utf8");
     }
   } else text = decodeBody(top.headers, top.body).toString("utf8");
-  return { headers, text, attachments };
+  return { headers, rawHead: buf.toString("latin1").split(/\r?\n\r?\n/)[0], text, attachments };
 }
 
 /** Google's answers, in the shape each API returns them. Ids come from the path so a check can tell them apart. */
@@ -333,7 +335,7 @@ function addGmail(g: FakeGoogle): void {
     .route("POST", "gmail", `${me}/labels`, (r) => ({ id: "Label_9", type: "user", ...r.body }))
     .route("PATCH", "gmail", `${me}/labels/{id}`, (r, p) => ({ id: p.id, type: "user", ...r.body }))
     .route("DELETE", "gmail", `${me}/labels/{id}`, () => new Reply(204))
-    .route("GET", "gmail", `${me}/profile`, () => ({ emailAddress: "me@example.com", messagesTotal: 4200, threadsTotal: 1800, historyId: "9001" }))
+    .route("GET", "gmail", `${me}/profile`, (r) => ({ emailAddress: r.token === "tok-home" ? "home@example.com" : "me@example.com", messagesTotal: 4200, threadsTotal: 1800, historyId: "9001" }))
     .route("GET", "gmail", `${me}/messages`, (r) => ({
       messages: [{ id: "m1", threadId: "t1" }, { id: "m2", threadId: "t2" }],
       nextPageToken: r.query.pageToken ? undefined : "next-1",
@@ -442,7 +444,7 @@ function addMeet(g: FakeGoogle): void {
     }));
 }
 
-export const driveFile = (id: string, extra: Record<string, unknown> = {}) => {
+export const driveFile = (id: string, extra: object = {}) => {
   const native = /^(doc|sheet|slides|form)/.test(id);
   return {
     kind: "drive#file",
