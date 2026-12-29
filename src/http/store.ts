@@ -154,6 +154,7 @@ export function retryTransient<T>(op: () => T): T {
 
 function acquireLock(lock: string): number {
   const deadline = Date.now() + LOCK_WAIT_MS;
+  let denied = 0;
   for (;;) {
     try {
       const fd = fs.openSync(lock, "wx", 0o600);
@@ -168,7 +169,10 @@ function acquireLock(lock: string): number {
           continue;
         }
       } catch (s: any) {
-        if (s?.code === "ENOENT") continue; // vanished between open and stat
+        if (s?.code === "ENOENT") {
+          if (e.code === "EEXIST") continue; // vanished between open and stat
+          if (++denied > 10) throw e; // no lock file, yet none may be made: the folder is not writable
+        }
         // Any other stat failure falls through to the deadline check and the wait below.
       }
       if (Date.now() > deadline) throw new Error(`File is locked (${lock}); retry, or delete the lock file if no multi-google process is running.`);

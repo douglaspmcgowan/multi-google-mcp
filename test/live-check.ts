@@ -15,9 +15,30 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { people } from "@googleapis/people";
+import { OAuth2Client } from "google-auth-library";
 import { getAuthenticatedClient } from "../src/auth.js";
 import { getAccountNames } from "../src/config.js";
 import { accountsTool, allTools, createMcpServer } from "../src/server.js";
+
+/** Whether Google took, or may have taken, a change since this was last set to false. A plain refusal (4xx) is not one. */
+const sent = { change: false };
+function watchChanges(): () => void {
+  const proto = OAuth2Client.prototype as any;
+  const original = proto.requestAsync;
+  proto.requestAsync = async function (opts: any, retried?: boolean) {
+    const change = !/^(GET|HEAD)$/i.test(opts?.method ?? "GET");
+    try {
+      const res = await original.call(this, opts, retried);
+      if (change) sent.change = true;
+      return res;
+    } catch (e: any) {
+      const status = Number(e?.response?.status ?? e?.status);
+      if (change && !(status >= 400 && status < 500 && status !== 408)) sent.change = true;
+      throw e;
+    }
+  };
+  return () => void (proto.requestAsync = original);
+}
 
 type Args = Record<string, unknown>;
 type Ctx = Record<string, any>;
@@ -521,6 +542,7 @@ async function checkAccount(client: Client, account: string, write: boolean, out
         if (lacking) { rec(s.op, "skipped", 0, `needs ${lacking}, which an earlier step did not make`); continue; }
         const t0 = Date.now();
         let answered = false;
+        sent.change = false;
         try {
           const args = await s.args(c, raw);
           const answer = REMOVERS.has(s.op) ? await remove(s.op, args) : await raw(s.op, args);
@@ -541,8 +563,8 @@ async function checkAccount(client: Client, account: string, write: boolean, out
           rec(s.op, "ok", Date.now() - t0);
         } catch (e) {
           if (e instanceof NoId) lost.push(e.kind);
-          const kind = answered ? undefined : makes(s);
-          if (kind) unsure.push(kind);
+          const kind = answered || !sent.change ? undefined : makes(s);
+          if (kind && !unsure.includes(kind)) unsure.push(kind);
           rec(s.op, "failed", Date.now() - t0, scrub(e));
         }
       }
@@ -620,6 +642,7 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
   const stop = { now: false };
   const onInterrupt = () => { stop.now = true; out("Stopping: removing what this run made. Press Ctrl-C again to end at once."); };
   process.once("SIGINT", onInterrupt);
+  const unwatch = watchChanges();
   try {
     if (write) {
       const offered = new Set((await client.listTools()).tools.map((t) => t.name));
@@ -638,6 +661,7 @@ export async function runLiveCheck(argv: string[], out: (line: string) => void =
     return bad ? 1 : 0;
   } finally {
     process.off("SIGINT", onInterrupt);
+    unwatch();
     await client.close();
   }
 }

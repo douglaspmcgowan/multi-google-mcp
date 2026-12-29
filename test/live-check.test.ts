@@ -40,6 +40,12 @@ test("--write names an item Google may have made when its answer was lost", asyn
   assert.match(r.text, /may be left behind {2}calendar {2}\(the call failed; look for the title "multi-google live check /);
 });
 
+test("--write does not send you looking for an item Google refused to make", async (t) => {
+  const r = await run(t, true, (q) => (q.method === "POST" && q.path === "/calendar/v3/calendars" ? error(403, "Forbidden") : undefined));
+  assert.match(r.text, /failed\s+calendar_create_calendar /);
+  assert.doesNotMatch(r.text, /may be left behind {2}calendar /);
+});
+
 test("Ctrl-C stops the writes and still removes what was made", async (t) => {
   const r = await run(t, true, (q) => {
     if (q.method === "POST" && q.path === "/calendar/v3/calendars") process.emit("SIGINT");

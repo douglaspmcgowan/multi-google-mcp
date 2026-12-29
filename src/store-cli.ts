@@ -78,7 +78,10 @@ export function syncAccountToStore(config: Config, account: string, env: Record<
   try {
     const store = EncryptedStore.open(file, env);
     // A read-only store takes read-only sign-ins only, and the other way round.
-    if ((store.data.google.readOnly === true) !== (config.readOnly === true)) return undefined;
+    const readOnly = store.data.google.readOnly === true;
+    if (readOnly !== (config.readOnly === true)) {
+      return `The connector's encrypted store (${file}) is ${readOnly ? "read-only and this sign-in is not" : "not read-only and this sign-in is"}, so "${account}" was not copied and the connector keeps its own sign-in.`;
+    }
     if (store.data.google.clientId !== config.clientId) {
       return `The connector's encrypted store (${file}) holds a different OAuth client, so "${account}" was not copied and the connector still has the old sign-in. ${migrate}`;
     }

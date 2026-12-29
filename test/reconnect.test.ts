@@ -520,7 +520,7 @@ test("a store that cannot be opened is reported with the same step", (t) => {
   assert.equal(s.stored().accounts.work.access_token, "old");
 });
 
-test("with no store file nothing is said or created, and a read-only config never goes to the store", (t) => {
+test("with no store file nothing is said or created, and a read-only config never goes to the store, which is said", (t) => {
   const none = signInScene(t, null);
   finishSignIn("work", none.env, none.log);
   assert.deepEqual(none.lines, []);
@@ -529,7 +529,7 @@ test("with no store file nothing is said or created, and a read-only config neve
   const s = signInScene(t, "cid");
   fs.writeFileSync(path.join(path.dirname(s.storeFile), "config.json"), JSON.stringify({ clientId: "cid", clientSecret: "csecret", readOnly: true, accounts: { work: s.signedIn } }));
   finishSignIn("work", s.env, s.log);
-  assert.deepEqual(s.lines, []);
+  assert.match(s.lines.join("\n"), /is not read-only and this sign-in is, so "work" was not copied/);
   assert.equal(s.stored().accounts.work.access_token, "old");
 });
 
