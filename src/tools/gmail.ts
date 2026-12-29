@@ -1354,9 +1354,9 @@ export function createGmailExtraTools(
       name: "gmail_list_filters",
       readOnly: true,
       access: "read",
-      description: `List the account's filters (criteria and actions with ids). Needs the gmail.settings.basic scope. ${acc()}`,
+      description: `List the account's filters (criteria and actions with ids). ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listFilters(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listFilters(g)),
     },
     {
       name: "gmail_create_filter",
@@ -1397,7 +1397,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `Read the auto-reply (vacation responder) settings. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => getVacation(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getVacation(g)),
     },
     {
       name: "gmail_set_vacation",
@@ -1425,7 +1425,7 @@ export function createGmailExtraTools(
       access: "read",
       description: `List send-as aliases with display name, verification status and current signature. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listSendAs(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listSendAs(g)),
     },
     {
       name: "gmail_update_signature",
