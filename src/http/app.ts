@@ -13,7 +13,7 @@ import { createMcpServer } from "../server.js";
 import { setConfigBackend, type ConfigBackend } from "../config.js";
 import { configureDriveDownloadLinks, takeDriveDownloadLink } from "../tools/drive-transfer.js";
 import { EncryptedStore } from "./store.js";
-import { BINDING_COOKIE, BINDING_COOKIE_OPTIONS, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
+import { BINDING_COOKIE, ConnectorOAuthProvider, escapeHtml, type GoogleIdentity } from "./provider.js";
 
 /** A verified ID token: who signed in, whether Google verified the address, and the nonce it echoes. */
 export interface VerifiedIdentity extends GoogleIdentity {
@@ -184,7 +184,7 @@ export function createConnectorApp(opts: ConnectorAppOptions) {
     if (!provider.bindingMatches(peeked, cookieOf(req))) return unbound(res);
     const p = provider.takePending(id);
     if (!p) return expired(res);
-    res.clearCookie(BINDING_COOKIE, BINDING_COOKIE_OPTIONS);
+    res.clearCookie(BINDING_COOKIE, provider.cookieOptions);
     const back = (params: Record<string, string>) => {
       const u = new URL(p.redirectUri);
       for (const [k, v] of Object.entries(params)) u.searchParams.set(k, v);

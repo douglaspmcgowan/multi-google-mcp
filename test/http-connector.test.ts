@@ -670,3 +670,37 @@ test("a second connector under a path hands out only URLs under that path", asyn
   });
   assert.equal(new URL(start.headers.get("location")!).searchParams.get("redirect_uri"), "https://h.example/family/oauth/google/callback");
 });
+
+test("two connectors on one host keep their sign-in cookies and tokens apart", async (t) => {
+  // Same store on purpose: the token's own binding must refuse it even if both were pointed at one config folder.
+  const { app } = createConnectorApp({ store, publicBaseUrl: `${base}/family`, allowedEmails: allowed, signInClientId: SIGNIN_CLIENT, google: fakeGoogle, audit: () => {}, now: () => clock });
+  const srv = http.createServer(app);
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", () => r()));
+  t.after(() => {
+    srv.close();
+    setConfigBackend(storeBackend(store));
+    configureDriveDownloadLinks(base);
+  });
+  const family = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const client = await approvedClient();
+  const { verifier, challenge } = pkce();
+  const query = authorizeQuery(client.client_id, challenge);
+  query.delete("resource");
+  const cookiePath = async (origin: string) => {
+    const page = await fetch(`${origin}/authorize?${query}`);
+    return { page, path: page.headers.get("set-cookie")!.match(/Path=([^;]+)/)![1] };
+  };
+  assert.equal((await cookiePath(family)).path, "/family/");
+  const main = await cookiePath(base);
+  assert.equal(main.path, "/");
+
+  const cookie = main.page.headers.get("set-cookie")!.split(";")[0];
+  const request = (await main.page.text()).match(/name="request" value="([^"]+)"/)![1];
+  const { state, nonce } = googleParams(await startPost(request, cookie));
+  const code = new URL((await callback(state, cookie, tokenFor(nonce))).headers.get("location")!).searchParams.get("code")!;
+  const { access_token } = await (await token({ grant_type: "authorization_code", code, code_verifier: verifier, client_id: client.client_id })).json();
+  const status = async (origin: string) =>
+    (await fetch(`${origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${access_token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) })).status;
+  assert.equal(await status(base), 200);
+  assert.equal(await status(family), 401);
+});

@@ -86,7 +86,7 @@ export const BINDING_COOKIE = "mg_auth";
  * Google's form_post callback is a cross-site top-level POST from accounts.google.com, which SameSite=Lax
  * cookies are not sent with. SameSite=None requires Secure. State and nonce are single-use, so CSRF stays closed.
  */
-export const BINDING_COOKIE_OPTIONS = { httpOnly: true, secure: true, sameSite: "none" as const, path: "/" };
+export const BINDING_COOKIE_OPTIONS = { httpOnly: true, secure: true, sameSite: "none" as const };
 
 /** True when the client has live (unexpired) access or refresh tokens. Pure. */
 export function clientHasLiveTokens(s: StoreState, clientId: string, now: number): boolean {
@@ -135,8 +135,11 @@ const rand = () => crypto.randomBytes(32).toString("base64url");
 export class ConnectorOAuthProvider implements OAuthServerProvider {
   readonly pending = new Map<string, PendingAuthorization>();
   private readonly now: () => number;
+  /** Scoped to this connector's path, so a sign-in on one connector never replaces the other's cookie on the same host. */
+  readonly cookieOptions: typeof BINDING_COOKIE_OPTIONS & { path: string };
 
   constructor(private readonly opts: ProviderOptions) {
+    this.cookieOptions = { ...BINDING_COOKIE_OPTIONS, path: new URL(".", opts.resourceUrl).pathname };
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -199,7 +202,8 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
    * sets the browser-binding cookie, and shows a consent page naming the client and its redirect host.
    */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
-    const resource = this.checkResource(params.resource);
+    // A client that names no resource still gets tokens bound to this connector.
+    const resource = this.checkResource(params.resource) ?? this.opts.resourceUrl.href;
     const stored = this.opts.store.data.clients[client.client_id];
     if (!stored?.approved_at) return void this.pendingClientPage(stored ?? (client as StoredClient), res);
     this.sweepPending();
@@ -219,7 +223,7 @@ export class ConnectorOAuthProvider implements OAuthServerProvider {
     });
     const host = new URL(params.redirectUri).host;
     const name = escapeHtml(typeof client.client_name === "string" ? client.client_name : "An MCP client");
-    res.cookie(BINDING_COOKIE, binding, { ...BINDING_COOKIE_OPTIONS, maxAge: PENDING_TTL_MS });
+    res.cookie(BINDING_COOKIE, binding, { ...this.cookieOptions, maxAge: PENDING_TTL_MS });
     page(res, 200)
       .set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://accounts.google.com; frame-ancestors 'none'")
       .send(
