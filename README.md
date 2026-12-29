@@ -277,7 +277,7 @@ Call shape: `{"operation": "gmail_search", "arguments": {"account": "work", "que
 
 The server runs on your machine and keeps OAuth tokens in `~/.config/multi-google-mcp/config.json` (permissions 0600). A call's `account` picks the tokens; the server builds a Google client with them and runs the call. Nothing leaves your machine except the calls to Google.
 
-**Sign-ins renew by themselves.** When Google refuses a call (401 or 403), the server renews that account's token, saves it, and repeats the call once; the answer is then Google's. An upload that gets a 401 is not resent: the answer says nothing was uploaded and to run it again. When Google refuses the renewal, the answer says `Google refused to renew the sign-in for account "work"` and gives one command, to run in PowerShell before repeating the request (no restart):
+**Sign-ins renew by themselves.** When Google refuses a call (401 or 403), the server renews that account's token, saves it, and repeats the call once; the answer is then Google's. An upload that gets a 401 is not resent: the answer says nothing was uploaded and to run it again. When Google refuses the renewal, the answer says `Google refused to renew the sign-in for account "work"` and gives one command, to run in PowerShell on the computer that runs the multi-google server before repeating the request (no restart):
 
 ```powershell
 cd "$env:USERPROFILE\multi-google-mcp"; npm run add-account -- --account work

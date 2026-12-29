@@ -5,7 +5,7 @@
  * 401 retry and the error shapes are the real library's.
  */
 import assert from "node:assert/strict";
-import test, { mock, type TestContext } from "node:test";
+import test, { after, mock, type TestContext } from "node:test";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -28,6 +28,14 @@ Gaxios.prototype._defaultAdapter = function (this: unknown, config: any) {
   assert.ok(current, "no request may reach the network");
   return realAdapter.call(this, { ...config, fetchImplementation: current.fetch });
 };
+
+// These tests call operations by name, so they need the full tool list, not the four default tools.
+const toolsetBefore = process.env.MULTI_GOOGLE_TOOLSET;
+process.env.MULTI_GOOGLE_TOOLSET = "full";
+after(() => {
+  if (toolsetBefore === undefined) delete process.env.MULTI_GOOGLE_TOOLSET;
+  else process.env.MULTI_GOOGLE_TOOLSET = toolsetBefore;
+});
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -154,6 +162,7 @@ function assertSignInAnswer(r: { text: string; isError: boolean }, account: stri
   assert.ok(r.text.includes(`--account ${account}`), r.text);
   assert.ok(r.text.includes(`--config '${file}'`), `the config in use is named: ${r.text}`);
   assert.match(r.text, /no restart is needed/i);
+  assert.match(r.text, /Run this in PowerShell on the computer that runs the multi-google server/);
   assert.doesNotMatch(r.text, /then restart|restart the MCP server|restart Claude/i);
 }
 
@@ -456,7 +465,10 @@ test("the sign-in command is right for the config in use and never carries a sec
   const message = signInMessage("work", { configPath: DEFAULT_CONFIG_FILE, readOnly: false });
   assert.ok(message.includes('account "work"') && message.includes("no restart is needed"), message);
   assert.equal(commandCount(message), 1);
-  assert.doesNotMatch(new ScopeError("work", ["https://www.googleapis.com/auth/chat.spaces"]).message, /then restart/);
+  const scope = new ScopeError("work", ["https://www.googleapis.com/auth/chat.spaces"]).message;
+  assert.doesNotMatch(scope, /then restart/);
+  assert.match(scope, /Run this in PowerShell on the computer that runs the multi-google server/);
+  assert.match(message, /Run this in PowerShell on the computer that runs the multi-google server/);
 });
 
 /** A config.json and an encrypted store, in a temp directory, for the sign-in that follows `setup`. */

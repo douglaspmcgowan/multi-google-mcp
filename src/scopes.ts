@@ -59,7 +59,7 @@ export function needsSignIn(error: unknown): boolean {
 export function signInMessage(account: string, where?: ConfigTarget): string {
   return (
     `Google refused to renew the sign-in for account "${account}". ` +
-    `Run this in PowerShell, then repeat the request; no restart is needed:\n\n${reauthCommand(account, where)}`
+    `Run this in PowerShell on the computer that runs the multi-google server, then repeat the request; no restart is needed:\n\n${reauthCommand(account, where)}`
   );
 }
 
@@ -68,7 +68,7 @@ export class ScopeError extends Error {
     const names = needed.map((s) => s.replace(PREFIX, "")).join(" or ");
     super(
       `Re-auth needed: account "${account}" was authorized before scope ${names} was added. ` +
-        `Run in PowerShell: ${reauthCommand(account)}  Then repeat the request; no restart is needed. ` +
+        `Run this in PowerShell on the computer that runs the multi-google server: ${reauthCommand(account)}  Then repeat the request; no restart is needed. ` +
         "The Google Cloud project must also have the matching API enabled."
     );
     this.name = "ScopeError";
