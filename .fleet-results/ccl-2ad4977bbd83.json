@@ -1,0 +1,5 @@
+{
+  "lane_id": "ccl-2ad4977bbd83",
+  "result_token": "e58a037293b44a88ae99bedb07470bde",
+  "result": "PR #42 reviewed at 8df78fe: clean, marked ready, NOT merged. A cloud lane cannot take an allow-merge relayed in a brief (fleet skill, Passing a tag to a lane), so the merge is left to Douglas or the desktop lander.\nWith separate stores, tokens from either connector are refused by the other and only the allowed email signs in. Two gaps fixed with a test: the sign-in cookie covered the whole host, and a token issued without a resource was not bound to its connector. 421 of 421 tests pass on Linux; the Windows scripts were read, not run. The red gitleaks check comes from another branch's .fleet-results file. The running connectors were not touched and still have the older code.\nVERDICT: clean\nFINDING: P2 | other | Sign-in cookie shared by both connectors (fixed) | Starting a sign-in on one connector replaced the other's cookie, so the first sign-in failed\nFINDING: P2 | other | Token without a resource not bound to its connector (fixed) | If both connectors were pointed at one store, that token worked on both"
+}
