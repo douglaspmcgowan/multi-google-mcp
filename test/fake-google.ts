@@ -84,6 +84,8 @@ export class FakeGoogle {
   requests: Seen[] = [];
   /** Requests no route or override answered. */
   unrouted: Seen[] = [];
+  /** How many more label lists still show a deleted label: real Gmail can answer with the old list for a while. */
+  labelDeleteLag = 0;
   private routes: Route[] = [];
   private overrides: Array<(req: Seen) => unknown> = [];
   private restoreFns: Array<() => void> = [];
@@ -335,10 +337,15 @@ function addGmail(g: FakeGoogle): void {
     { id: "Label_1", name: "Projects", type: "user" },
   ];
   const me = "/gmail/v1/users/me";
-  g.route("GET", "gmail", `${me}/labels`, () => ({ labels }))
-    .route("POST", "gmail", `${me}/labels`, (r) => ({ id: "Label_9", type: "user", ...r.body }))
-    .route("PATCH", "gmail", `${me}/labels/{id}`, (r, p) => ({ id: p.id, type: "user", ...r.body }))
-    .route("DELETE", "gmail", `${me}/labels/{id}`, () => new Reply(204))
+  /** The label a test made, and how many more lists show it once it is deleted. */
+  let made: { label: any; lists: number } | undefined;
+  g.route("GET", "gmail", `${me}/labels`, () => ({ labels: made && made.lists-- > 0 ? [...labels, made.label] : labels }))
+    .route("POST", "gmail", `${me}/labels`, (r) => (made = { label: { id: "Label_9", type: "user", ...r.body }, lists: Infinity }).label)
+    .route("PATCH", "gmail", `${me}/labels/{id}`, (r, p) => (p.id === made?.label.id ? Object.assign(made.label, r.body) : { id: p.id, type: "user", ...r.body }))
+    .route("DELETE", "gmail", `${me}/labels/{id}`, (_r, p) => {
+      if (p.id === made?.label.id) made!.lists = g.labelDeleteLag;
+      return new Reply(204);
+    })
     .route("GET", "gmail", `${me}/profile`, (r) => ({ emailAddress: r.token === "tok-home" ? "home@example.com" : "me@example.com", messagesTotal: 4200, threadsTotal: 1800, historyId: "9001" }))
     .route("GET", "gmail", `${me}/messages`, (r) => ({
       messages: [{ id: "m1", threadId: "t1" }, { id: "m2", threadId: "t2" }],
@@ -552,6 +559,8 @@ function addDocs(g: FakeGoogle): void {
     documentTab: { body: { content } },
   });
   const heading = textPara(1, "Intro\n", {});
+  // Bold inside the heading, as real documents have: docs_read_markdown prints it as "# **Intro**".
+  Object.assign(heading.paragraph.elements[0].textRun, { textStyle: { bold: true } });
   heading.paragraph.paragraphStyle = { namedStyleType: "HEADING_1", headingId: "h.intro" } as never;
   const doc = (id: string, title = "Plan") => ({
     documentId: id,
@@ -684,13 +693,31 @@ function addChat(g: FakeGoogle): void {
     ...extra,
   });
   const member = (sp: string, who: string, extra: object = {}) => ({ name: `spaces/${sp}/members/${who}`, member: { name: `users/${who}`, displayName: who, type: "HUMAN" }, role: "ROLE_MEMBER", state: "JOINED", ...extra });
+  /** The space a test made; the others never change. */
+  let made: any;
+  /** The field paths spaces.patch documents; Google names a refused one in snake case. */
+  const PATCHABLE = /^(space_details|display_name|space_type|space_history_state|access_settings\..+|permission_settings\..+)$/;
+  const patchSpace = (r: Seen, id: string) => {
+    const paths = (r.query.updateMask?.[0] ?? "").split(",");
+    const bad = paths.map((m) => m.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)).find((m) => !PATCHABLE.test(m));
+    if (bad !== undefined) return error(400, `Invalid update mask: ${bad}.`);
+    if (made?.name !== `spaces/${id}`) return space(id, r.body);
+    // A path replaces the whole field, so a description sent alone clears the guidelines.
+    for (const m of paths) made[m.replace(/_([a-z])/g, (_x, c) => c.toUpperCase())] = r.body[m];
+    return made;
+  };
   g.route("GET", "chat", `${v}/spaces`, () => ({ spaces: [space("s1", { displayName: "Team" }), space("s2")] }))
-    .route("POST", "chat", `${v}/spaces`, (r) => space("s-new", r.body))
+    .route("POST", "chat", `${v}/spaces`, (r) => (made = space("s-new", r.body)))
     .route("POST", "chat", `${v}/spaces:setup`, (r) => space("s-setup", r.body.space))
     .route("GET", "chat", `${v}/spaces:findDirectMessage`, (r) => (r.query.name?.[0] === "users/new@example.com" ? error(404, "Not found") : space("dm1", { spaceType: "DIRECT_MESSAGE" })))
-    .route("GET", "chat", `${v}/spaces/{s}`, (_r, p) => space(p.s, { spaceDetails: { description: "Launch talk", guidelines: "Be kind" } }))
-    .route("PATCH", "chat", `${v}/spaces/{s}`, (r, p) => space(p.s, r.body))
-    .route("DELETE", "chat", `${v}/spaces/{s}`, () => ({}))
+    .route("GET", "chat", `${v}/spaces/{s}`, (_r, p) =>
+      made?.name !== `spaces/${p.s}` ? space(p.s, { spaceDetails: { description: "Launch talk", guidelines: "Be kind" } }) : made.deleted ? error(404, "Space not found.") : made
+    )
+    .route("PATCH", "chat", `${v}/spaces/{s}`, (r, p) => patchSpace(r, p.s))
+    .route("DELETE", "chat", `${v}/spaces/{s}`, (_r, p) => {
+      if (made?.name === `spaces/${p.s}`) made.deleted = true;
+      return {};
+    })
     .route("GET", "chat", `${v}/spaces/{s}/messages`, (_r, p) => ({ messages: [message(p.s, "m1"), message(p.s, "m2")] }))
     .route("POST", "chat", `${v}/spaces/{s}/messages`, (r, p) => message(p.s, "m-new", { ...r.body, thread: { name: `spaces/${p.s}/threads/t-new` } }))
     .route("POST", "chat", `${v}/spaces/-/messages:search`, () => ({ results: [{ message: message("s1", "m1") }], nextPageToken: "search-2" }))
@@ -735,9 +762,35 @@ function addForms(g: FakeGoogle): void {
     respondentEmail: "ann@example.com",
     answers: { q1: { questionId: "q1", textAnswers: { answers: [{ value: "Ann" }] } }, q2: { questionId: "q2", textAnswers: { answers: [{ value: "Blue" }] } } },
   });
-  g.route("POST", "forms", v, (r) => form("form-new", { info: r.body.info }))
-    .route("GET", "forms", `${v}/{id}`, (_r, p) => form(p.id))
-    .route("POST", "forms", `${v}/{id}:batchUpdate`, (r, p) => ({ form: r.body.includeFormInResponse ? form(p.id) : undefined, replies: r.body.requests.map(() => ({})) }))
+  /** The form a test made, which keeps its changes; the others never change. */
+  let made: any;
+  const get = (id: string) => (made?.formId === id ? made : form(id));
+  const batch = (r: Seen, id: string) => {
+    const f = structuredClone(get(id));
+    for (const [i, q] of (r.body.requests as any[]).entries()) {
+      if (q.createItem) f.items.splice(q.createItem.location.index, 0, { itemId: `i-new${f.items.length}`, ...q.createItem.item });
+      if (q.deleteItem) f.items.splice(q.deleteItem.location.index, 1);
+      if (q.moveItem) f.items.splice(q.moveItem.newLocation.index, 0, ...f.items.splice(q.moveItem.originalLocation.index, 1));
+      if (q.updateFormInfo) Object.assign(f.info, q.updateFormInfo.info);
+      if (q.updateSettings) f.settings = { ...f.settings, ...q.updateSettings.settings };
+      if (q.updateItem) {
+        const { item, location, updateMask } = q.updateItem;
+        const old = f.items[location.index];
+        if (!old) return error(400, `Invalid requests[${i}]: no item at that index.`);
+        const question = (x: any) => !!(x.questionItem ?? x.questionGroupItem);
+        // Google looks at the item sent, whatever the mask names.
+        if (question(old) && !question(item)) {
+          return error(400, `Invalid requests[${i}]: A QuestionItem or QuestionGroupItem cannot be changed into a non question Item type by an Update operation.`);
+        }
+        for (const field of new Set((updateMask as string).split(",").map((m) => m.split(".")[0]))) old[field] = item[field];
+      }
+    }
+    if (made?.formId === id) made = f;
+    return { form: r.body.includeFormInResponse ? f : undefined, replies: r.body.requests.map(() => ({})) };
+  };
+  g.route("POST", "forms", v, (r) => (made = form("form-new", { info: r.body.info, items: [] })))
+    .route("GET", "forms", `${v}/{id}`, (_r, p) => get(p.id))
+    .route("POST", "forms", `${v}/{id}:batchUpdate`, (r, p) => batch(r, p.id))
     .route("POST", "forms", `${v}/{id}:setPublishSettings`, (r, p) => ({ formId: p.id, publishSettings: r.body.publishSettings }))
     .route("GET", "forms", `${v}/{id}/responses`, () => ({ responses: [response("r1")] }))
     .route("GET", "forms", `${v}/{id}/responses/{rid}`, (_r, p) => response(p.rid))
