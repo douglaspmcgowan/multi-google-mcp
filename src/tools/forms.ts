@@ -268,6 +268,33 @@ const ITEM_KIND_NOTE =
  * The drive scope already satisfies these methods; forms.body and
  * forms.responses.readonly are also accepted.
  */
+/**
+ * `current` with the fields `mask` names taken from `change`; a named field `change` leaves out is cleared. Google
+ * checks the whole item it is sent, not only the masked fields, so an update of a title must still carry the item's kind.
+ */
+function withMaskedFields(current: Record<string, unknown>, change: Record<string, unknown>, mask: string): Record<string, unknown> {
+  const out = structuredClone(current);
+  for (const path of mask.split(",").map((m) => m.trim()).filter(Boolean)) {
+    const keys = path.split(".").map((k) => k.replace(/_([a-z])/g, (_m, c: string) => c.toUpperCase()));
+    let to: Record<string, any> = out;
+    let from: any = change;
+    for (const [i, key] of keys.entries()) {
+      from = from?.[key];
+      if (from === undefined) {
+        if (i === keys.length - 1) delete to[key];
+        if (to[key] === undefined) break;
+      }
+      // An item has one kind (...Item) and a question one type (...Question): the new one replaces the old.
+      const kind = /(Item|Question)$/.exec(key)?.[1];
+      if (kind && from !== undefined) for (const other of Object.keys(to)) if (other !== key && other.endsWith(kind)) delete to[other];
+      if (i === keys.length - 1) {
+        if (from !== undefined) to[key] = from;
+      } else to = to[key] ??= {};
+    }
+  }
+  return out;
+}
+
 export function createFormsTools(
   getClient: (account: string) => FormsClient | Promise<FormsClient> = getForms,
   getAccounts: () => string[] = getAccountNames,
@@ -612,7 +639,8 @@ export function createFormsTools(
       description:
         "Replace the item at an index (updateItem). item is a Forms API Item object (raw shape, e.g. " +
         "{title, questionItem: {question: {required, textQuestion: {paragraph: false}}}}); update_mask lists the " +
-        "fields to change, e.g. \"title,questionItem.question.required\". Read forms_get first for indexes and itemIds. " +
+        "fields to change, e.g. \"title,questionItem.question.required\"; the rest of the item stays as it is. " +
+        "Read forms_get first for indexes and itemIds. " +
         accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -631,10 +659,17 @@ export function createFormsTools(
           if (!args.item || typeof args.item !== "object") throw new Error("item must be a Forms API Item object");
           if (!args.update_mask?.trim()) throw new Error("update_mask names the fields to change");
           const forms = await getClient(args.account);
+          let item = args.item;
+          if (args.update_mask.trim() !== "*") {
+            const form = (await forms.forms.get({ formId: args.form_id } as never)).data as forms_v1.Schema$Form;
+            const current = form.items?.[args.index];
+            if (!current) throw new Error(`the form has ${form.items?.length ?? 0} items, so there is none at index ${args.index}`);
+            item = withMaskedFields(current as Record<string, unknown>, args.item, args.update_mask);
+          }
           const res = await forms.forms.batchUpdate({
             formId: args.form_id,
             requestBody: {
-              requests: [{ updateItem: { item: args.item, location: { index: args.index }, updateMask: args.update_mask } }],
+              requests: [{ updateItem: { item, location: { index: args.index }, updateMask: args.update_mask } }],
             },
           } as never);
           return asText(res.data);

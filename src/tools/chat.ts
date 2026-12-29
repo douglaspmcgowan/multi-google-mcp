@@ -474,24 +474,25 @@ export function createChatTools(
         withScope(args.account, NEEDS.spacesWrite, scopes, async () => {
           const mask: string[] = [];
           const body: Record<string, unknown> = {};
-          const details: Record<string, unknown> = {};
+          const name = spaceName(args.space);
+          const chat = await getClient(args.account);
           if (args.display_name !== undefined) {
             if (!args.display_name.trim()) throw new Error("display_name is empty");
             body.displayName = args.display_name.trim();
             mask.push("displayName");
           }
-          if (args.description !== undefined) {
-            details.description = args.description;
-            mask.push("spaceDetails.description");
-          }
-          if (args.guidelines !== undefined) {
-            details.guidelines = args.guidelines;
-            mask.push("spaceDetails.guidelines");
+          if (args.description !== undefined || args.guidelines !== undefined) {
+            // Google changes the two only together, so the one not passed is sent as it is now.
+            const both = args.description !== undefined && args.guidelines !== undefined;
+            const now = both ? undefined : ((await chat.spaces.get({ name } as never)).data as chat_v1.Schema$Space).spaceDetails;
+            body.spaceDetails = {
+              description: args.description ?? now?.description ?? "",
+              guidelines: args.guidelines ?? now?.guidelines ?? "",
+            };
+            mask.push("spaceDetails");
           }
           if (!mask.length) throw new Error("pass display_name, description or guidelines");
-          if (Object.keys(details).length) body.spaceDetails = details;
-          const chat = await getClient(args.account);
-          const res = await chat.spaces.patch({ name: spaceName(args.space), updateMask: mask.join(","), requestBody: body } as never);
+          const res = await chat.spaces.patch({ name, updateMask: mask.join(","), requestBody: body } as never);
           return asText(summarizeSpace(res.data as chat_v1.Schema$Space));
         }),
     },

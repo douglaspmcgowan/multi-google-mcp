@@ -7,6 +7,7 @@ import {
   bodyToMarkdown,
   headingsIn,
   parseMarkdown,
+  parseInline,
   type HeadingRef,
   type InlineRun,
 } from "../markdown.js";
@@ -897,7 +898,7 @@ export function createDocsTools(
       description:
         "Return a URL that deep-links to a heading in a Google Doc " +
         "(https://docs.google.com/document/d/<id>/edit?tab=<tabId>#heading=h.xxx). Match by " +
-        "heading text (case-insensitive; exact match wins over substring) or heading_id; omit " +
+        "heading text (with or without its Markdown marks, case-insensitive; exact match wins over substring) or heading_id; omit " +
         "both to list every heading's link. Searches every tab unless tab_id is given. " +
         accountDescription(getAccounts),
       inputSchema: {
@@ -931,9 +932,16 @@ export function createDocsTools(
         if (args.heading_id) {
           matches = all.filter((h) => h.headingId === args.heading_id);
         } else {
-          const wanted = args.heading!.trim().toLowerCase();
-          const exact = all.filter((h) => h.text.toLowerCase() === wanted);
-          matches = exact.length ? exact : all.filter((h) => h.text.toLowerCase().includes(wanted));
+          // As typed first; then with Markdown marks taken off both sides, since docs_read_markdown prints a bold heading as **text**.
+          const typed = (s: string) => s.trim().toLowerCase();
+          const plain = (s: string) => parseInline(s.trim().replace(/^#{1,6}\s+/, "")).text.replace(/\s+/g, " ").trim().toLowerCase();
+          const find = (form: (s: string) => string, same: (text: string, wanted: string) => boolean) => {
+            const wanted = form(args.heading!);
+            return wanted ? all.filter((h) => same(form(h.text), wanted)) : [];
+          };
+          const equal = (a: string, b: string) => a === b;
+          const within = (a: string, b: string) => a.includes(b);
+          matches = [find(typed, equal), find(plain, equal), find(typed, within), find(plain, within)].find((m) => m.length) ?? [];
         }
         if (!matches.length) {
           const known = all.slice(0, 40).map((h) => `${h.tabId}: ${h.text}`);

@@ -162,10 +162,16 @@ test("chat_get_space and chat_update_space normalise the space and build the upd
     method: "spaces.patch",
     req: {
       name: "spaces/A",
-      updateMask: "displayName,spaceDetails.description,spaceDetails.guidelines",
+      updateMask: "displayName,spaceDetails",
       requestBody: { displayName: "Renamed", spaceDetails: { description: "", guidelines: "g" } },
     },
   });
+  // Google replaces both together, so the one not passed is read and sent as it is.
+  await run("chat_update_space", { space: "A", guidelines: "g2" });
+  assert.deepEqual(calls.slice(2).map((c) => [c.method, c.req.updateMask, c.req.requestBody]), [
+    ["spaces.get", undefined, undefined],
+    ["spaces.patch", "spaceDetails", { spaceDetails: { description: "d", guidelines: "g2" } }],
+  ]);
   await assert.rejects(() => run("chat_update_space", { space: "A" }), /pass display_name/);
 });
 
