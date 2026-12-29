@@ -325,6 +325,14 @@ test("a Google error that is not about the sign-in is shown as Google said it", 
   assert.match(r.text, /Requested entity was not found/);
   assert.equal(commandCount(r.text), 0);
   assert.equal(google.tokenCalls.length, 0);
+
+  // A 403 is repeated once after a renewal (the library cannot tell a refused token from a refused request) and then shown as it was.
+  google.apiFailure = { status: 403, message: "Rate Limit Exceeded" };
+  const limited = await call("gmail_search", search("work"));
+  assert.equal(limited.isError, true);
+  assert.match(limited.text, /Rate Limit Exceeded/);
+  assert.equal(commandCount(limited.text), 0);
+  assert.equal(google.tokenCalls.length, 1, "one renewal, not a loop");
 });
 
 test("contacts and chat hand a sign-in problem up instead of listing it per source or per person", { timeout: 20_000 }, async (t) => {
