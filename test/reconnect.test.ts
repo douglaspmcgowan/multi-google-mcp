@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { DEFAULT_CONFIG_FILE, READONLY_CONFIG_FILE, saveConfig, updateConfig, setConfigBackend, setConfigPath } from "../src/config.js";
@@ -580,7 +581,7 @@ test("two processes changing config.json at once keep both changes", { timeout: 
   let done: Promise<unknown> | undefined;
   updateConfig((config) => {
     const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
-      `const { updateConfig } = await import(${JSON.stringify(path.resolve("src/config.ts"))}); updateConfig((c) => { c.accounts.work.access_token = "signed-in"; });`,
+      `const { updateConfig } = await import(${JSON.stringify(pathToFileURL(path.resolve("src/config.ts")).href)}); updateConfig((c) => { c.accounts.work.access_token = "signed-in"; });`,
     ], { env: { ...process.env, MULTI_GOOGLE_CONFIG: file }, stdio: "inherit" });
     done = new Promise((r) => child.on("exit", r));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000); // the other process has started and wants to write
