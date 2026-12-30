@@ -2,8 +2,8 @@ import { getAuthenticatedClient } from "../auth.js";
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join } from "node:path";
 import { getAccountNames } from "../config.js";
-import type { ToolDef } from "./types.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { assertInlineSize, decodeInlineFile, inlineFile, inlineFileInput, type InlineFileArg, type ToolDef } from "./types.js";
+import { SCOPE, grantedScopes, needsSignIn, signInMessage, withScope, type ScopeLookup } from "../scopes.js";
 
 async function getGmail(account: string) {
   const { gmail } = await import("@googleapis/gmail");
@@ -155,8 +155,16 @@ function toCrlf(text: string): string {
   return text.replace(/\r\n|\r|\n/g, CRLF);
 }
 
-/** Build an RFC 5322 message for drafts: plain text, optional forwarded block and attachments. Pure; no network. */
+/** A line break in an address would add a header of the caller's choosing (a Bcc, for one). */
+function assertOneLine(name: string, value: string | undefined): void {
+  if (value && /[\r\n]/.test(value)) throw new Error(`${name} must not contain a line break.`);
+}
+
+/** Build an RFC 5322 message for drafts and sends: plain text, optional forwarded block and attachments. Pure; no network. */
 export function buildDraftMime(input: DraftMimeInput): string {
+  assertOneLine("to", input.to);
+  assertOneLine("cc", input.cc);
+  assertOneLine("bcc", input.bcc);
   let text = input.body;
   if (input.forward) {
     const f = input.forward;
@@ -210,6 +218,7 @@ export interface CreateDraftArgs {
   reply_to_message_id?: string;
   forward_message_id?: string;
   attachment_paths?: string[];
+  attachments?: InlineFileArg[];
 }
 
 /** Resolve reply/forward/attachment arguments into the `message` body Gmail's drafts.create and drafts.update take. */
@@ -286,6 +295,11 @@ async function composeDraftMessage(
       mimeType: "application/octet-stream",
       data: readLocalFile(path),
     });
+  }
+
+  for (const f of args.attachments || []) {
+    const { filename, mimeType, data } = decodeInlineFile(f);
+    input.attachments!.push({ filename, mimeType, data });
   }
 
   const raw = Buffer.from(buildDraftMime(input), "utf-8").toString("base64url");
@@ -370,13 +384,11 @@ const realFs: AttachmentFs = {
   write: (p, data) => writeFileSync(p, data, { flag: "wx" }),
 };
 
-/** Write one attachment into dest_dir. Refuses to overwrite. Returns the saved path and byte count, never the content. */
-export async function downloadAttachment(
+/** Fetch one attachment's bytes, with its path-stripped filename. */
+export async function fetchAttachment(
   gmail: any,
-  args: { message_id: string; attachment_id?: string; filename?: string; dest_dir: string },
-  fsApi: AttachmentFs = realFs
-): Promise<{ path: string; bytes: number }> {
-  if (!isAbsolute(args.dest_dir)) throw new Error(`dest_dir must be an absolute path: ${args.dest_dir}`);
+  args: { message_id: string; attachment_id?: string; filename?: string }
+): Promise<{ name: string; mimeType: string; data: Buffer }> {
   if (!args.attachment_id && !args.filename) throw new Error("Provide attachment_id or filename.");
   const atts = await listAttachments(gmail, args.message_id);
   const att = args.attachment_id
@@ -384,15 +396,26 @@ export async function downloadAttachment(
     : atts.find((a) => a.filename === args.filename);
   if (!att) throw new Error("Attachment not found on that message. Use gmail_list_attachments.");
   // Strip any path components from the sender-controlled filename.
-  const safeName = basename(att.filename.replace(/\\/g, "/")) || "attachment";
-  const target = join(args.dest_dir, safeName);
-  if (fsApi.exists(target)) throw new Error(`Refusing to overwrite existing file: ${target}`);
+  const name = basename(att.filename.replace(/\\/g, "/")) || "attachment";
+  if (att.size) assertInlineSize(att.size, name);
   const res = await gmail.users.messages.attachments.get({
     userId: "me",
     messageId: args.message_id,
     id: att.attachmentId,
   });
-  const data = Buffer.from(res.data.data || "", "base64url");
+  return { name, mimeType: att.mimeType || "application/octet-stream", data: Buffer.from(res.data.data || "", "base64url") };
+}
+
+/** Write one attachment into dest_dir. Refuses to overwrite. Returns the saved path and byte count, never the content. */
+export async function downloadAttachment(
+  gmail: any,
+  args: { message_id: string; attachment_id?: string; filename?: string; dest_dir: string },
+  fsApi: AttachmentFs = realFs
+): Promise<{ path: string; bytes: number }> {
+  if (!isAbsolute(args.dest_dir)) throw new Error(`dest_dir must be an absolute path: ${args.dest_dir}`);
+  const { name, data } = await fetchAttachment(gmail, args);
+  const target = join(args.dest_dir, name);
+  if (fsApi.exists(target)) throw new Error(`Refusing to overwrite existing file: ${target}`);
   fsApi.mkdir(args.dest_dir);
   fsApi.write(target, data);
   return { path: target, bytes: data.length };
@@ -502,7 +525,7 @@ export async function searchAll(
         );
         return [account, { results }] as const;
       } catch (e) {
-        return [account, { error: (e as Error).message }] as const;
+        return [account, { error: needsSignIn(e) ? signInMessage(account) : (e as Error).message }] as const;
       }
     })
   );
@@ -510,7 +533,7 @@ export async function searchAll(
 }
 
 const text = (value: unknown) => ({
-  content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }],
+  content: [{ type: "text" as const, text: JSON.stringify(value) }],
 });
 const acct = { type: "string" as const, description: "Account label" };
 const draftProps = {
@@ -521,13 +544,15 @@ const draftProps = {
   bcc: { type: "string", description: "BCC recipients (comma-separated)" },
   reply_to_message_id: { type: "string", description: "Gmail message ID (same account) to reply to" },
   forward_message_id: { type: "string", description: "Gmail message ID (same account) to forward" },
-  attachment_paths: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach" },
+  attachment_paths: { type: "array", items: { type: "string" }, description: "Absolute local file paths to attach (local server only)" },
+  attachments: { type: "array", items: inlineFileInput, description: "Files to attach, passed inline as base64" },
 };
 
 const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_drafts",
     readOnly: true,
+    access: "read",
     description: `List drafts (id, message id, thread id, To, Subject, Date; no bodies). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -540,6 +565,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_update_draft",
     readOnly: false,
+    access: "write",
     description: `Replace an existing draft's content. Same arguments as gmail_draft plus draft_id. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -554,6 +580,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_delete_draft",
     readOnly: false,
+    access: "send_share_delete",
     description: `Delete a draft. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -568,6 +595,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_attachments",
     readOnly: true,
+    access: "read",
     description: `List a message's attachments (filename, MIME type, size, attachment id). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -580,7 +608,8 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_download_attachment",
     readOnly: false,
-    description: `Save one attachment into dest_dir (absolute path). Refuses to overwrite an existing file. Returns the saved path and byte count, not the content. ${accountDescription()}`,
+    access: "write",
+    description: `Save one attachment into dest_dir (absolute path, local server; refuses to overwrite), or omit dest_dir to return it inline in the result (up to 10 MB). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -588,16 +617,23 @@ const baseGmailTools: ToolDef[] = [
         message_id: { type: "string", description: "Gmail message ID" },
         attachment_id: { type: "string", description: "Attachment ID from gmail_list_attachments" },
         filename: { type: "string", description: "Attachment filename (alternative to attachment_id)" },
-        dest_dir: { type: "string", description: "Absolute directory to save into" },
+        dest_dir: { type: "string", description: "Absolute directory to save into (local server only). Omit to return the attachment inline." },
       },
-      required: ["account", "message_id", "dest_dir"],
+      required: ["account", "message_id"],
     },
-    handler: async (args: { account: string; message_id: string; attachment_id?: string; filename?: string; dest_dir: string }) =>
-      text(await downloadAttachment(await getGmail(args.account), args)),
+    handler: async (args: { account: string; message_id: string; attachment_id?: string; filename?: string; dest_dir?: string }) => {
+      const gmail = await getGmail(args.account);
+      if (!args.dest_dir) {
+        const { name, mimeType, data } = await fetchAttachment(gmail, args);
+        return inlineFile(`gmail://${args.message_id}/${encodeURIComponent(name)}`, name, mimeType, data, { messageId: args.message_id });
+      }
+      return text(await downloadAttachment(gmail, { ...args, dest_dir: args.dest_dir }));
+    },
   },
   {
     name: "gmail_modify_labels",
     readOnly: false,
+    access: "write",
     description: `Add or remove labels (by name or id) on messages (message_ids) or a whole thread (thread_id). Cannot trash or delete. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -616,6 +652,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_archive",
     readOnly: false,
+    access: "write",
     description: `Archive messages or a thread (removes the INBOX label). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -632,6 +669,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_mark_read",
     readOnly: false,
+    access: "write",
     description: `Mark messages or a thread read (removes UNREAD); read: false marks them unread again. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -652,6 +690,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_read_thread",
     readOnly: true,
+    access: "read",
     description: `Read every message in a thread, in order, with From, To, Cc, Date, Subject and plain-text body; attachments listed by name. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -664,7 +703,18 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_search_all",
     readOnly: true,
+    access: "read",
     description: `Search every configured account (or a subset) at once; results are grouped by account and one account failing does not fail the others. ${accountDescription()}`,
+    output: [
+      '{account}.results?[].id: string',
+      '{account}.results?[].thread_id: string',
+      '{account}.results?[].subject: string',
+      '{account}.results?[].from: string',
+      '{account}.results?[].to: string',
+      '{account}.results?[].date: string',
+      '{account}.results?[].snippet?: string',
+      '{account}.error?: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -680,7 +730,18 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_search",
     readOnly: true,
+    access: "read",
     description: `Search emails in a specific Google account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].thread_id: string',
+      '[].subject: string',
+      '[].from: string',
+      '[].to: string',
+      '[].date: string',
+      '[].snippet?: string',
+      '(text): "No messages found." when nothing matches',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -714,6 +775,7 @@ const baseGmailTools: ToolDef[] = [
           const get = (name: string) => headers.find((h) => h.name === name)?.value || "";
           return {
             id: msg.id,
+            thread_id: full.data.threadId ?? msg.threadId,
             subject: get("Subject"),
             from: get("From"),
             to: get("To"),
@@ -723,13 +785,29 @@ const baseGmailTools: ToolDef[] = [
         })
       );
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(messages, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(messages) }] };
     },
   },
   {
     name: "gmail_read",
     readOnly: true,
+    access: "read",
     description: `Read a specific email by ID. ${accountDescription()}`,
+    output: [
+      'id: string',
+      'thread_id?: string',
+      'subject: string',
+      'from: string',
+      'to: string',
+      'date: string',
+      'body: string',
+      'body_source: string',
+      'attachments?[].filename: string',
+      'attachments?[].mimeType: string',
+      'attachments?[].size: number',
+      'attachments?[].attachmentId: string',
+      'labels?[]: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -768,6 +846,7 @@ const baseGmailTools: ToolDef[] = [
 
       const email = {
         id: res.data.id,
+        thread_id: res.data.threadId,
         subject: get("Subject"),
         from: get("From"),
         to: get("To"),
@@ -778,12 +857,13 @@ const baseGmailTools: ToolDef[] = [
         labels: res.data.labelIds,
       };
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(email, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(email) }] };
     },
   },
   {
     name: "gmail_send",
     readOnly: false,
+    access: "send_share_delete",
     description: `Send an email from a specific Google account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -800,11 +880,7 @@ const baseGmailTools: ToolDef[] = [
     handler: async (args: { account: string; to: string; subject: string; body: string; cc?: string; bcc?: string }) => {
       const gmail = await getGmail(args.account);
 
-      let headers = `To: ${args.to}\nSubject: ${args.subject}\nContent-Type: text/plain; charset=utf-8\n`;
-      if (args.cc) headers += `Cc: ${args.cc}\n`;
-      if (args.bcc) headers += `Bcc: ${args.bcc}\n`;
-
-      const raw = Buffer.from(`${headers}\n${args.body}`).toString("base64url");
+      const raw = Buffer.from(buildDraftMime({ to: args.to, subject: args.subject, body: args.body, cc: args.cc, bcc: args.bcc }), "utf-8").toString("base64url");
 
       const res = await gmail.users.messages.send({
         userId: "me",
@@ -819,6 +895,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_draft",
     readOnly: false,
+    access: "write",
     description: `Create a draft email in a specific Google account. Optionally thread it as a reply (reply_to_message_id), make it a forward with the original attachments (forward_message_id), or attach local files. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -840,8 +917,9 @@ const baseGmailTools: ToolDef[] = [
         attachment_paths: {
           type: "array",
           items: { type: "string" },
-          description: "Absolute local file paths to attach",
+          description: "Absolute local file paths to attach (local server only)",
         },
+        attachments: { type: "array", items: inlineFileInput, description: "Files to attach, passed inline as base64" },
       },
       required: ["account", "to", "subject", "body"],
     },
@@ -856,6 +934,7 @@ const baseGmailTools: ToolDef[] = [
   {
     name: "gmail_list_labels",
     readOnly: true,
+    access: "read",
     description: `List all labels in a Gmail account. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -868,7 +947,7 @@ const baseGmailTools: ToolDef[] = [
       const gmail = await getGmail(args.account);
       const res = await gmail.users.labels.list({ userId: "me" });
       const labels = (res.data.labels || []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(labels, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(labels) }] };
     },
   },
 ];
@@ -1227,6 +1306,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_trash",
       readOnly: false,
+      access: "send_share_delete",
       description: `Move messages (message_ids) and/or whole threads (thread_ids) to Trash. Recoverable with gmail_untrash for about 30 days; this server has no permanent delete. ${acc()}`,
       inputSchema: oneAccount({ message_ids: idList("Message IDs"), thread_ids: idList("Thread IDs") }),
       handler: async (a: any) => run(a.account, NEEDS.modify, (g) => setTrashed(g, a, true)),
@@ -1234,6 +1314,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_untrash",
       readOnly: false,
+      access: "write",
       description: `Restore messages (message_ids) and/or threads (thread_ids) from Trash. ${acc()}`,
       inputSchema: oneAccount({ message_ids: idList("Message IDs"), thread_ids: idList("Thread IDs") }),
       handler: async (a: any) => run(a.account, NEEDS.modify, (g) => setTrashed(g, a, false)),
@@ -1241,6 +1322,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_send_draft",
       readOnly: false,
+      access: "send_share_delete",
       description: `SENDS an existing draft to its recipients immediately (cannot be undone). Draft IDs come from gmail_list_drafts or gmail_draft. ${acc()}`,
       inputSchema: oneAccount({ draft_id: { type: "string", description: "Draft ID" } }, ["draft_id"]),
       handler: async (a: any) => run(a.account, NEEDS.send, (g) => sendDraft(g, a.draft_id)),
@@ -1248,6 +1330,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_create_label",
       readOnly: false,
+      access: "write",
       description: `Create a label (nest with "Parent/Child" in the name). Optional visibility and colour. ${acc()}`,
       inputSchema: oneAccount({ name: { type: "string", description: "Label name" }, ...labelFields }, ["name"]),
       handler: async (a: any) => run(a.account, NEEDS.labels, (g) => createLabel(g, a)),
@@ -1255,6 +1338,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_label",
       readOnly: false,
+      access: "write",
       description: `Rename a label or change its visibility or colour. Only the fields you pass change. ${acc()}`,
       inputSchema: oneAccount(
         { label: { type: "string", description: "Existing label name or id" }, name: { type: "string", description: "New name" }, ...labelFields },
@@ -1265,6 +1349,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_delete_label",
       readOnly: false,
+      access: "send_share_delete",
       description: `Delete a user label. Messages keep their other labels and stay in the mailbox; only the label is removed. ${acc()}`,
       inputSchema: oneAccount({ label: { type: "string", description: "Label name or id" } }, ["label"]),
       handler: async (a: any) => run(a.account, NEEDS.labels, (g) => deleteLabel(g, a.label)),
@@ -1272,13 +1357,15 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_filters",
       readOnly: true,
-      description: `List the account's filters (criteria and actions with ids). Needs the gmail.settings.basic scope. ${acc()}`,
+      access: "read",
+      description: `List the account's filters (criteria and actions with ids). ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listFilters(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listFilters(g)),
     },
     {
       name: "gmail_create_filter",
       readOnly: false,
+      access: "send_share_delete",
       description: `Create a STANDING filter that acts on every future matching incoming message (label, archive, mark read, star, mark important, never spam). Needs at least one criterion and one action. Optional forward redirects matching mail to an address that is ALREADY a verified forwarding address (see gmail_list_forwarding_addresses); this server cannot add or verify forwarding addresses, so Gmail rejects any other address. Does not apply to existing mail. ${acc()}`,
       inputSchema: oneAccount({
         from: { type: "string" },
@@ -1303,6 +1390,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_delete_filter",
       readOnly: false,
+      access: "send_share_delete",
       description: `Delete a filter by id (from gmail_list_filters). Mail already filtered is unchanged. ${acc()}`,
       inputSchema: oneAccount({ filter_id: { type: "string" } }, ["filter_id"]),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => deleteFilter(g, a.filter_id)),
@@ -1310,13 +1398,15 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_vacation",
       readOnly: true,
+      access: "read",
       description: `Read the auto-reply (vacation responder) settings. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => getVacation(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getVacation(g)),
     },
     {
       name: "gmail_set_vacation",
       readOnly: false,
+      access: "send_share_delete",
       description: `Turn the auto-reply on or off. When ON it automatically answers incoming senders until end_time or until turned off. Replaces all auto-reply settings, so pass every field you want kept. start_time and end_time are ISO date-times or epoch ms. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1336,13 +1426,15 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_send_as",
       readOnly: true,
+      access: "read",
       description: `List send-as aliases with display name, verification status and current signature. ${acc()}`,
       inputSchema: oneAccount({}),
-      handler: async (a: any) => run(a.account, NEEDS.settings, (g) => listSendAs(g)),
+      handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listSendAs(g)),
     },
     {
       name: "gmail_update_signature",
       readOnly: false,
+      access: "send_share_delete",
       description: `Replace the signature on a send-as address; it is appended to every email sent from it from now on. HTML allowed; an empty string clears it. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1356,6 +1448,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_profile",
       readOnly: true,
+      access: "read",
       description: `Account email address, message and thread totals, and the current historyId. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.read, (g) => getProfile(g)),
@@ -1363,6 +1456,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_history",
       readOnly: true,
+      access: "read",
       description: `List mailbox changes (messages added/deleted, label changes) since a historyId from gmail_get_profile. Gmail keeps history for about a week; an expired id errors. ${acc()}`,
       inputSchema: oneAccount(
         {
@@ -1379,6 +1473,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_list_forwarding_addresses",
       readOnly: true,
+      access: "read",
       description: `List the account's forwarding addresses with verification status (accepted or pending). Read-only: Google allows adding or deleting them only for service accounts with domain-wide delegation. Reads work with gmail.settings.basic, gmail.modify or gmail.readonly. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => listForwardingAddresses(g)),
@@ -1386,6 +1481,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_forwarding_address",
       readOnly: true,
+      access: "read",
       description: `Get one forwarding address and its verification status. ${acc()}`,
       inputSchema: oneAccount({ forwarding_email: { type: "string" } }, ["forwarding_email"]),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getForwardingAddress(g, a.forwarding_email)),
@@ -1393,6 +1489,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_auto_forwarding",
       readOnly: true,
+      access: "read",
       description: `Read the auto-forwarding setting (enabled, target address, what happens to the original). Read-only: changing it is a service-account-only method. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getAutoForwarding(g)),
@@ -1400,6 +1497,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_imap",
       readOnly: true,
+      access: "read",
       description: `Read the IMAP access settings (enabled, auto-expunge, expunge behavior, folder size limit). ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getImap(g)),
@@ -1407,6 +1505,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_imap",
       readOnly: false,
+      access: "send_share_delete",
       description: `Change IMAP access. Only the fields you pass change. Turning IMAP off signs mail apps out of this account. expunge_behavior: archive, trash or deleteForever (deleteForever permanently deletes messages an IMAP client deletes). max_folder_size: 0, 1000, 2000, 5000 or 10000. ${acc()}`,
       inputSchema: oneAccount({
         enabled: { type: "boolean" },
@@ -1419,6 +1518,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_pop",
       readOnly: true,
+      access: "read",
       description: `Read the POP access settings (which messages POP can fetch and what happens to them afterwards). ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getPop(g)),
@@ -1426,6 +1526,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_pop",
       readOnly: false,
+      access: "send_share_delete",
       description: `Change POP access. Only the fields you pass change. access_window: disabled, fromNowOn or allMail. disposition (after a message is fetched): leaveInInbox, archive, trash or markRead. ${acc()}`,
       inputSchema: oneAccount({
         access_window: { type: "string", enum: POP_WINDOW },
@@ -1436,6 +1537,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_get_language",
       readOnly: true,
+      access: "read",
       description: `Read the Gmail display language. ${acc()}`,
       inputSchema: oneAccount({}),
       handler: async (a: any) => run(a.account, NEEDS.settingsRead, (g) => getLanguage(g)),
@@ -1443,6 +1545,7 @@ export function createGmailExtraTools(
     {
       name: "gmail_update_language",
       readOnly: false,
+      access: "write",
       description: `Set the Gmail display language (RFC 3066 tag such as en-GB, fr, ja). Gmail may save a close variant; the saved value is returned. ${acc()}`,
       inputSchema: oneAccount({ display_language: { type: "string" } }, ["display_language"]),
       handler: async (a: any) => run(a.account, NEEDS.settings, (g) => updateLanguage(g, a)),

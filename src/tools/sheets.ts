@@ -1,3 +1,4 @@
+import type { ToolDef } from "./types.js";
 import type { sheets_v4 } from "@googleapis/sheets";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
@@ -21,13 +22,13 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 export function createSheetsTools(
   getClient: (account: string) => SheetsClient | Promise<SheetsClient> = getSheets,
   getAccounts: () => string[] = getAccountNames
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const spreadsheetId = { type: "string" as const, description: "Google Sheet file ID" };
   const range = {
@@ -45,6 +46,7 @@ export function createSheetsTools(
       name: "sheets_get_structure",
 
       readOnly: true,
+      access: "read",
       description:
         "List a spreadsheet's tabs with their sheet IDs, titles and dimensions. The sheet IDs are " +
         `what sheets_batch_update edits against. ${accountDescription(getAccounts)}`,
@@ -70,10 +72,16 @@ export function createSheetsTools(
       name: "sheets_read_range",
 
       readOnly: true,
+      access: "read",
       description:
         "Read cell values from a range. Reading a sheet this way returns every row — unlike a " +
         "plain-text Drive export of a spreadsheet, which silently truncates. " +
         `${accountDescription(getAccounts)}`,
+      output: [
+        'range: string',
+        'majorDimension: string',
+        'values?[][]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: { account, spreadsheet_id: spreadsheetId, range },
@@ -92,6 +100,7 @@ export function createSheetsTools(
       name: "sheets_write_range",
 
       readOnly: false,
+      access: "write",
       description:
         "Overwrite the cells in a range with the supplied rows. Only the range given is touched. " +
         `${accountDescription(getAccounts)}`,
@@ -132,6 +141,7 @@ export function createSheetsTools(
       name: "sheets_append_rows",
 
       readOnly: false,
+      access: "write",
       description:
         "Append rows after the last row with data in a range, leaving existing rows alone. " +
         `${accountDescription(getAccounts)}`,
@@ -168,6 +178,7 @@ export function createSheetsTools(
       name: "sheets_batch_update",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Apply raw Sheets API requests for structure rather than values: addSheet, " +
         "repeatCell and formatting, updateSheetProperties for frozen rows, conditional formats, " +
@@ -206,6 +217,7 @@ export function createSheetsTools(
       name: "sheets_clear_range",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Clear the values in a range (A1 notation or a whole tab name), keeping formatting, " +
         "validation and the cells themselves. Destructive for the values: they are gone unless " +
@@ -229,6 +241,7 @@ export function createSheetsTools(
       name: "sheets_create",
 
       readOnly: false,
+      access: "write",
       description:
         "Create a native Google Sheet with named tabs in one call (drive_create with mime_type " +
         "sheet makes one default tab only). Lands in My Drive root; move it with drive_move. " +
@@ -267,6 +280,7 @@ export function createSheetsTools(
       name: "sheets_add_tab",
 
       readOnly: false,
+      access: "write",
       description:
         "Add a tab (sheet) to a spreadsheet, optionally at a position and with a size. Returns " +
         `the new tab's sheetId. ${accountDescription(getAccounts)}`,
@@ -319,6 +333,7 @@ export function createSheetsTools(
       name: "sheets_rename_tab",
 
       readOnly: false,
+      access: "write",
       description:
         "Rename a tab. Formulas that refer to the tab by name are updated by Sheets. Get the " +
         `sheetId from sheets_get_structure. ${accountDescription(getAccounts)}`,
@@ -350,6 +365,7 @@ export function createSheetsTools(
       name: "sheets_delete_tab",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: delete a tab and all its data. References to it in formulas become #REF!. " +
         "Recoverable only from Drive version history. Get the sheetId from sheets_get_structure; " +
@@ -376,6 +392,7 @@ export function createSheetsTools(
       name: "sheets_find",
 
       readOnly: true,
+      access: "read",
       description:
         "Search the cell values of a range or whole tab for text and return the matching cells " +
         "with their A1 address and value. Case-insensitive substring by default; exact=true " +

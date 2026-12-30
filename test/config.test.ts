@@ -123,6 +123,13 @@ test("CLI parsing: flags, positional label, and value flags not taken as labels"
   assert.equal(parseSetupArgs(["node", "s", "--add-account", "x"]).timeoutSeconds, 300);
   assert.equal(accountFromArgs(["node", "s", "--add-account", "--config", "/p/c.json", "lbl"]), "lbl");
   assert.equal(parseSetupArgs(["node", "s", "--list-accounts-scopes"]).listAccountsScopes, true);
+  assert.equal(parseSetupArgs(["node", "s", "--add-account", "--account", "ken", "--paste"]).paste, true);
+  assert.equal(parseSetupArgs(["node", "s", "--add-account", "--account", "ken"]).paste, false);
+  assert.throws(() => parseSetupArgs(["node", "s", "--add-account", "--account", "ken", "--paste", "--no-open"]), /cannot be combined/);
+  for (const flag of ["--callback-url", "--callback", "--code", "--redirect-url"]) {
+    assert.throws(() => parseSetupArgs(["node", "s", "--add-account", flag, "http://localhost:3847/callback?code=x"]), /Do not pass/);
+    assert.throws(() => parseSetupArgs(["node", "s", "--add-account", `${flag}=x`]), /Do not pass/);
+  }
   assert.throws(() => parseSetupArgs(["node", "s", "--timeout-seconds", "0"]));
 });
 

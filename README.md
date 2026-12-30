@@ -8,7 +8,7 @@ Claude Code's built-in Google integrations only connect one account at a time. T
 
 ## What You Get
 
-Every tool takes an `account` parameter so Claude knows which Google account to use. Drive, Slides and Sheets tools are also registered; see `src/tools/`.
+A chat loads four tools (`google_find`, `google_read`, `google_write`, `google_send_share_delete`). The names below are the operations they run, each with an `account` argument ([how](#four-tools-or-the-full-list)). Drive, Slides and Sheets operations are in `src/tools/`.
 
 **Gmail**
 - `gmail_search` — search emails using Gmail query syntax
@@ -20,7 +20,7 @@ Every tool takes an `account` parameter so Claude knows which Google account to 
 - `gmail_update_draft` — replace a draft's content (same arguments as `gmail_draft` plus `draft_id`)
 - `gmail_delete_draft` — delete a draft
 - `gmail_list_attachments` — filename, MIME type, size and attachment id for a message
-- `gmail_download_attachment` — save one attachment into an absolute `dest_dir`; refuses to overwrite; returns path and byte count
+- `gmail_download_attachment` — save one attachment into an absolute `dest_dir` (refuses to overwrite; returns path and byte count), or return it inline without `dest_dir`
 - `gmail_modify_labels` — add or remove labels (by name or id) on messages or a thread; `gmail_archive` and `gmail_mark_read` are thin wrappers. There is no message trash or delete tool.
 - `gmail_read_thread` — every message in a thread with plain-text bodies
 - `gmail_search_all` — search all (or chosen) accounts at once, grouped by account; one failing account does not fail the rest
@@ -64,7 +64,7 @@ Every tool takes an `account` parameter so Claude knows which Google account to 
 - `calendar_delete_event` — delete an event
 - `calendar_list_calendars` — list all calendars in the account
 
-**Read-only mode.** The server registers only tools marked `readOnly: true` when `MULTI_GOOGLE_READ_ONLY` is `1` or `true`, or when the loaded config file carries top-level `"readOnly": true`; every write tool (anything that creates, changes, sends, shares, trashes, or saves a file to disk) is absent from `tools/list`. Accounts whose token predates the Tasks or contacts scopes get an error naming the fix: `npm run add-account -- --account <name>`.
+**Read-only mode.** When `MULTI_GOOGLE_READ_ONLY` is `1` or `true`, or the loaded config file carries top-level `"readOnly": true`, only operations marked `readOnly: true` exist: a chat loads `google_find` and `google_read`, and every write operation (anything that creates, changes, sends, shares, trashes, or saves a file to disk) is refused by name. Accounts whose token predates the Tasks or contacts scopes get an error naming the fix: `npm run add-account -- --account <name>`.
 
 **Two configs.** `~/.config/multi-google-mcp/config.json` is the normal, write-capable config. `config.readonly.json` beside it holds accounts consented with read-only scopes only (`gmail.readonly`, `calendar.readonly`, `drive.readonly`, `tasks.readonly`, `contacts.readonly`, `contacts.other.readonly`, `forms.body.readonly`, `forms.responses.readonly`), so Google itself refuses a write on those tokens. Point a server at either with `MULTI_GOOGLE_CONFIG=<path>` in its environment.
 
@@ -73,6 +73,7 @@ Every tool takes an `account` parameter so Claude knows which Google account to 
 - `--read-only` request the read-only scopes and write `config.readonly.json` (created on first use, with the OAuth client id and secret copied in from the normal config, never printed). It refuses to write into the normal `config.json`. `include_granted_scopes` is never sent, so a read-only grant does not inherit earlier write scopes.
 - `--config <path>` use another config file (same as `MULTI_GOOGLE_CONFIG`)
 - `--no-open` do not open a browser and do not print the authorization URL; print `Visit http://localhost:3847/start` instead, which redirects to Google. For an agent-driven browser.
+- `--paste` finish sign-in from a phone or another device without binding port 3847: print the sign-in URL, wait for the user to paste the failed `http://localhost:3847/callback?...` address into hidden (no-echo) stdin, verify `state` and PKCE (`S256`), and exchange it. Never pass the callback URL as a CLI flag (`--callback-url`, `--callback`, `--code`, `--redirect-url` are refused) and never paste it into chat or a logged transcript. Cannot be combined with `--no-open`.
 - `--login-hint <email>` preselect the Google account
 - `--timeout-seconds <n>` give up after n seconds (default 300) and exit 1
 - `--list-accounts-scopes` print each account and its granted scope short names (never a token)
@@ -106,14 +107,18 @@ Write consent: `npm run add-account -- --account <name> --no-open --login-hint <
 
 **Google Chat** (needs the chat scopes and a configured Chat app — see below)
 - `chat_list_spaces`, `chat_get_space`, `chat_create_space` (optional initial members), `chat_create_group_chat`, `chat_find_or_create_dm`, `chat_update_space` (name, description, guidelines)
-- `chat_post_message` (optional thread), `chat_list_messages` (time, thread, order filters), `chat_get_message`, `chat_update_message`, `chat_delete_message` (destructive), `chat_upload_attachment`
+- `chat_post_message` (optional thread), `chat_list_messages` (time, thread, order filters), `chat_get_message`, `chat_update_message`, `chat_delete_message` (destructive), `chat_upload_attachment`, `chat_download_attachment` (saves uploaded files into an absolute `dest_dir`; refuses to overwrite; Drive-file attachments are skipped)
 - `chat_list_members`, `chat_add_members` (`email` or `emails`), `chat_remove_member` (destructive), `chat_update_member_role` (manager or member)
 - `chat_add_reaction`, `chat_list_reactions`, `chat_remove_reaction`
 
 **Google Forms** (needs the Forms API enabled)
-- `forms_create` — form plus questions (short_text, paragraph, multiple_choice, checkboxes, dropdown, scale, date, time); published unless `publish: false`
-- `forms_list_responses` — answers keyed by question title; optional `since`
-- `forms_get` (full structure), `forms_add_questions`, `forms_batch_update` (raw requests), `forms_get_response`
+- `forms_create` — form plus items (short_text, paragraph, multiple_choice, checkboxes, dropdown with `other`/`shuffle`, scale, date with year/time, time of day or duration, rating, grid, text, page_break, image, video); published unless `publish: false`. Forms made through the API start unpublished, so publish before sharing the responder link.
+- `forms_list` — the account's forms from Drive (newest first); `forms_get` (full structure); `forms_responder_url` (responder link, publish state, one summary line)
+- `forms_set_publish_settings` — publish, unpublish or stop accepting responses
+- `forms_add_questions` (same item kinds, optional `position`), `forms_update_info` (title, description), `forms_update_settings` (quiz mode, email collection), `forms_update_item`, `forms_move_item`, `forms_delete_item`
+- `forms_batch_update` — raw batchUpdate requests; `forms_get_response`, `forms_list_responses` — answers keyed by question title; optional `since`
+- `forms_watch_create` (needs a Cloud Pub/Sub topic, `projects/<project>/topics/<topic>`, that grants publish to `forms-notifications@system.gserviceaccount.com`), `forms_watch_list`, `forms_watch_renew`, `forms_watch_delete` — watches expire after seven days
+- Not creatable through the API: file-upload questions (add them in the Forms UI)
 
 **Sheets additions**: `sheets_clear_range`, `sheets_create` (named tabs), `sheets_add_tab`, `sheets_rename_tab`, `sheets_delete_tab` (destructive), `sheets_find`
 
@@ -204,6 +209,10 @@ Give it a new label, click through the Google sign-in, and restart Claude Code. 
 
 > **Don't forget:** before the new account can sign in, you need to add its email address to the **Test users** list in the OAuth consent screen of your Google Cloud project. Otherwise Google will block the sign-in with a "this app hasn't completed verification" error.
 
+### Finishing sign-in from a phone
+
+Run `npm run add-account -- --account <label> --paste` in a local terminal. Open the printed URL on the phone, sign in, copy the address of the `http://localhost:3847/callback?...` page that fails to load, and paste it into the hidden prompt, never into chat, a command line or a logged transcript. The tool checks `state` and the redirect URI, exchanges the code with the PKCE verifier, never echoes the pasted address or code, and saves the token.
+
 ---
 
 ## Usage
@@ -219,6 +228,12 @@ Claude Code will pick the right tool and use the account label you specified.
 
 ---
 
+## Remote Connector (claude.ai)
+
+`node dist/index.js --http` (or `MCP_TRANSPORT=http`) serves the same tools over Streamable HTTP on `127.0.0.1:$MULTI_GOOGLE_PORT` (default 47887), protected by its own OAuth 2.1 server (DCR with host approval via `npm run clients:approve`, PKCE S256, browser-bound sign-in, rotating refresh tokens) whose sign-in step is Google (a secret-less Web sign-in client, `MULTI_GOOGLE_SIGNIN_CLIENT_ID`, verifying an ID token; limited to `ALLOWED_EMAILS`, which lists every Google account allowed to sign in, e.g. `douglaspmcgowan@gmail.com,dpm5970@berkeley.edu`). Any Claude account can add the connector and sign in with an allowed Google account; each new Claude client needs `npm run clients:approve -- <id>` once. State and Google tokens live in an AES-256-GCM file keyed by `MULTI_GOOGLE_STORE_KEY` (`npm run store:keygen`, `npm run store:migrate`); the key sits in HKCU beside the store, so encryption protects leaked copies of the file, not a local account compromise. On the host it runs whether or not anyone is signed in. Host setup: [deploy/README.md](deploy/README.md).
+
+**Files over the connector travel inline.** The connector refuses any local path argument (`destination_path`, `source_path`, `file_path`, `dest_dir`, `attachment_paths`), so every file tool also works without one: omit the path on `drive_download`, `drive_export`, `drive_download_revision`, `gmail_download_attachment` and `chat_download_attachment` to get the bytes back as an embedded resource (text formats as text, others base64), or on `slides_save_thumbnail` to get an image; pass `content_base64` (with `name` / `filename`) to `drive_upload` and `chat_upload_attachment`, and `attachments: [{filename, content_base64, mime_type}]` to `gmail_draft` and `gmail_update_draft`. Inline files are capped at 10 MB each (`INLINE_MAX_BYTES`, `src/tools/types.ts`).
+
 ## Troubleshooting
 
 **"This app hasn't completed the Google verification process"**
@@ -227,17 +242,11 @@ You're trying to sign in with a Google account that isn't added as a test user. 
 **"Port 3847 is already in use"**
 Something else is using the port the OAuth flow needs. Find it with `lsof -i :3847` and close it, then try again.
 
-**"Authentication expired for account X"**
-Your tokens expired or were revoked. Re-authenticate that label (see below).
+**"Google refused to renew the sign-in for account X"**
+Run the command in the answer, then repeat the request ([How It Works](#how-it-works)).
 
 **"Re-auth needed: account X was authorized before scope Y was added"**
-The Chat tools need scopes added on 2026-09-23, and tokens granted earlier do not carry them. Re-authorize the account (PowerShell, from any directory):
-
-```powershell
-cd "$env:USERPROFILE\multi-google-mcp"; npm run add-account -- --account berkeley
-```
-
-Replace `berkeley` with the label (`personal`, `bhouse`, `berkeley`, `pyrgos`). It skips the prompts, opens the Google sign-in, overwrites that account's token with one carrying the current `SCOPES`, and leaves the other accounts alone. Restart Claude Code afterwards. Chat also requires, in the Cloud project: **Google Chat API** enabled and its **Configuration** page filled in (app name, avatar URL, description) — Google requires a configured Chat app even for user-authenticated calls. Forms requires the **Google Forms API** enabled; its tools already work with the existing `drive` scope, so they need no re-auth.
+The Chat tools need scopes added on 2026-09-23, and tokens granted earlier do not carry them. Run the command in the answer (the same one as above): it opens the Google sign-in, overwrites that account's token with one carrying the current `SCOPES`, and leaves the other accounts alone. No restart is needed. Chat also needs its API enabled and its Configuration page filled in (step 2 above); Forms needs only its API enabled, not a re-auth.
 
 **Tools don't show up in Claude Code**
 Make sure you restarted Claude Code after setup. You can verify the server is registered by checking `~/.claude/settings.json` — you should see a `multi-google` entry under `mcpServers`.
@@ -247,13 +256,36 @@ You probably closed the browser tab too early, or denied permissions. Re-run `np
 
 ---
 
+## One operation from a shell
+
+`node dist/index.js call` lists the operations, `call <operation>` shows its input schema (and, for the common read operations, the answer's fields), and `call <operation> <json|->` runs it. For a read operation that lists things, `--fields id,subject` prints one tab-separated row per hit and `--all-accounts` runs it in every account: `call gmail_search --all-accounts --fields id,from,subject '{"query":"is:unread"}'`. It loads no tools into a chat, and it can save and upload files on this computer, which the remote connector refuses. It refuses every send, share and delete operation.
+
+## Four tools or the full list
+
+A chat loads four tools over the same operations (3 KB, not 165 KB). `MULTI_GOOGLE_TOOLSET=full` in the server's environment loads every operation as its own tool instead (restart Claude Code after setting it); the remote connector takes the same setting.
+
+| Tool | Runs |
+|---|---|
+| `google_find` | search by words or service; name one operation to get its input schema; lists accounts |
+| `google_read` | read-only operations |
+| `google_write` | creates or changes only you see, or that can be undone |
+| `google_send_share_delete` | anything that reaches other people, changes access, forwards mail, transfers ownership or deletes (and whatever is unclear) |
+
+Call shape: `{"operation": "gmail_search", "arguments": {"account": "work", "query": "from:sam"}}`. An operation called through the wrong tool is refused, naming the right one; wrong arguments return its schema. Local paths (`source_path`, `destination_path`, ...) work here and are refused by the connector. Each new operation needs `access` beside `readOnly`.
+
 ## How It Works
 
-The server runs locally on your machine. It stores OAuth tokens in `~/.config/multi-google-mcp/config.json` with file permissions set to 0600 (only you can read it). Tokens are refreshed automatically when they expire.
+The server runs on your machine and keeps OAuth tokens in `~/.config/multi-google-mcp/config.json` (permissions 0600). A call's `account` picks the tokens; the server builds a Google client with them and runs the call. Nothing leaves your machine except the calls to Google.
 
-Each tool takes an `account` parameter — when you call `gmail_search` with `account: "work"`, the server loads the tokens for the "work" account, builds an authenticated Google API client, and runs the search. Nothing leaves your machine except the direct API calls to Google.
+**Sign-ins renew by themselves.** When Google refuses a call (401 or 403), the server renews that account's token, saves it, and repeats the call once; the answer is then Google's. An upload that gets a 401 is not resent: the answer says that file was not uploaded and to run it again. When Google refuses the renewal, the answer says `Google refused to renew the sign-in for account "work"` and gives one command, to run in PowerShell on the computer that runs the multi-google server before repeating the request (no restart):
 
-Don't publish your Google Cloud project to production — keep it in "Testing" mode. Testing mode allows up to 100 test users and your refresh tokens won't expire prematurely, which is exactly what you want for personal use.
+```powershell
+cd "$env:USERPROFILE\multi-google-mcp"; npm run add-account -- --account work
+```
+
+It adds `--read-only` or `--config <path>` when the config in use needs them. On the connector's computer the new sign-in is also copied into the connector's store, unless `--config` named some other file or only one of the two is read-only (the command then says so); with no `config.json` there, the command takes the OAuth client from the store. Per [Google](https://developers.google.com/identity/protocols/oauth2), a refresh token stops working when: the project is External with publishing status "Testing" (it expires in 7 days); it goes unused for six months; the password changes and the token has Gmail scopes; more than 100 live tokens exist for the account and client; or an administrator limits it.
+
+`npm run live:check -- --account <name>` tries every read operation on a real account and changes nothing; adding `--write` also tries the rest on items it creates and removes (mail and Drive items go to the Trash). It uses the sign-ins in `config.json`, not the connector's store. Ctrl-C stops it and still removes what it made. It names the permissions a sign-in lacks. Without `chat.delete` it skips the Chat writes, because it could not remove the space they make; once a new sign-in has it, `--account <name> --remove-space <id>` deletes a space an earlier run left behind.
 
 ---
 

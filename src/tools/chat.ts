@@ -1,9 +1,11 @@
-import { createReadStream, statSync } from "node:fs";
-import { basename, extname } from "node:path";
+import { createReadStream, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join } from "node:path";
 import type { chat_v1 } from "@googleapis/chat";
+import { Readable } from "node:stream";
+import { decodeInlineFile, inlineFile, type ToolContent, type ToolDef } from "./types.js";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { SCOPE, grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, withScope, type ScopeLookup } from "../scopes.js";
 
 type ChatClient = chat_v1.Chat;
 
@@ -24,7 +26,7 @@ function accountDescription(getAccounts: () => string[]): string {
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 /** Accepts "spaces/AAA", "AAA", or a chat.google.com room URL. */
@@ -156,7 +158,7 @@ export function createChatTools(
   getClient: (account: string) => ChatClient | Promise<ChatClient> = getChat,
   getAccounts: () => string[] = getAccountNames,
   scopes: ScopeLookup = grantedScopes
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const space = { type: "string" as const, description: "Space name (spaces/AAA...), bare id, or chat.google.com room URL" };
 
@@ -165,6 +167,7 @@ export function createChatTools(
       name: "chat_list_spaces",
 
       readOnly: true,
+      access: "read",
       description:
         "List Google Chat spaces, group chats and DMs the account belongs to: name (spaces/...), " +
         "displayName, spaceType, spaceUri. filter e.g. 'spaceType = \"SPACE\"'. Needs scope " +
@@ -208,6 +211,7 @@ export function createChatTools(
       name: "chat_post_message",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Post a text message to a Google Chat space as the user. Chat formatting applies " +
         "(*bold*, _italic_, `code`, <url|label>). thread_key or thread_name replies in a " +
@@ -243,6 +247,7 @@ export function createChatTools(
       name: "chat_list_members",
 
       readOnly: true,
+      access: "read",
       description:
         "List the members of a Google Chat space: membership name, member (users/... and type), " +
         "role and state. show_invited includes pending invites. Needs scope chat.memberships. " +
@@ -288,6 +293,7 @@ export function createChatTools(
       name: "chat_add_members",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Add people to a Google Chat space by email: email for one, emails for many. Each " +
         "address is added independently and reported as {email, ok, membership | error}. " +
@@ -322,7 +328,7 @@ export function createChatTools(
               results.push({ email, ok: true, membership: m.name, state: m.state });
             } catch (error) {
               const message = (error as Error)?.message ?? String(error);
-              if (/insufficient authentication scopes/i.test(message)) throw error;
+              if (/insufficient authentication scopes/i.test(message) || needsSignIn(error)) throw error;
               results.push({ email, ok: false, error: message });
             }
           }
@@ -337,6 +343,7 @@ export function createChatTools(
     {
       name: "chat_create_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Create a named Google Chat space (SPACE) as the user, optionally with initial members by " +
         "email (created in one spaces.setup call, up to 20). external_users allows people outside the " +
@@ -378,6 +385,7 @@ export function createChatTools(
     {
       name: "chat_create_group_chat",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Create an unnamed Google Chat group chat with two or more other people by email (spaces.setup, " +
         "GROUP_CHAT). The caller is added automatically. Needs scope chat.spaces. " + accountDescription(getAccounts),
@@ -403,6 +411,7 @@ export function createChatTools(
     {
       name: "chat_find_or_create_dm",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Return the direct message space with one person by email, creating it if none exists " +
         "(spaces.findDirectMessage, then spaces.setup DIRECT_MESSAGE on not-found). Needs scope " +
@@ -433,6 +442,7 @@ export function createChatTools(
     {
       name: "chat_get_space",
       readOnly: true,
+      access: "read",
       description: "Get one Google Chat space: name, displayName, spaceType, description, guidelines, spaceUri. Needs scope chat.spaces. " + accountDescription(getAccounts),
       inputSchema: { type: "object" as const, properties: { account, space }, required: ["account", "space"] },
       handler: async (args: { account: string; space: string }) =>
@@ -445,6 +455,7 @@ export function createChatTools(
     {
       name: "chat_update_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Rename a Google Chat space or change its description or guidelines (spaces.patch with an " +
         "updateMask built from the fields passed). Needs scope chat.spaces. " + accountDescription(getAccounts),
@@ -463,30 +474,32 @@ export function createChatTools(
         withScope(args.account, NEEDS.spacesWrite, scopes, async () => {
           const mask: string[] = [];
           const body: Record<string, unknown> = {};
-          const details: Record<string, unknown> = {};
+          const name = spaceName(args.space);
+          const chat = await getClient(args.account);
           if (args.display_name !== undefined) {
             if (!args.display_name.trim()) throw new Error("display_name is empty");
             body.displayName = args.display_name.trim();
             mask.push("displayName");
           }
-          if (args.description !== undefined) {
-            details.description = args.description;
-            mask.push("spaceDetails.description");
-          }
-          if (args.guidelines !== undefined) {
-            details.guidelines = args.guidelines;
-            mask.push("spaceDetails.guidelines");
+          if (args.description !== undefined || args.guidelines !== undefined) {
+            // Google changes the two only together, so the one not passed is sent as it is now.
+            const both = args.description !== undefined && args.guidelines !== undefined;
+            const now = both ? undefined : ((await chat.spaces.get({ name } as never)).data as chat_v1.Schema$Space).spaceDetails;
+            body.spaceDetails = {
+              description: args.description ?? now?.description ?? "",
+              guidelines: args.guidelines ?? now?.guidelines ?? "",
+            };
+            mask.push("spaceDetails");
           }
           if (!mask.length) throw new Error("pass display_name, description or guidelines");
-          if (Object.keys(details).length) body.spaceDetails = details;
-          const chat = await getClient(args.account);
-          const res = await chat.spaces.patch({ name: spaceName(args.space), updateMask: mask.join(","), requestBody: body } as never);
+          const res = await chat.spaces.patch({ name, updateMask: mask.join(","), requestBody: body } as never);
           return asText(summarizeSpace(res.data as chat_v1.Schema$Space));
         }),
     },
     {
       name: "chat_list_messages",
       readOnly: true,
+      access: "read",
       description:
         "List messages in a Google Chat space, newest first by default. Filter by after/before (RFC 3339 " +
         "timestamps on createTime) and thread_name. order is asc or desc. Needs scope chat.messages. " +
@@ -534,6 +547,7 @@ export function createChatTools(
     {
       name: "chat_get_message",
       readOnly: true,
+      access: "read",
       description: "Get one Google Chat message by full name (spaces/X/messages/Y) or space plus message id. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -551,6 +565,7 @@ export function createChatTools(
     {
       name: "chat_update_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Edit the text of a Google Chat message the user sent (messages.patch, updateMask text). Needs " +
         "scope chat.messages. " + accountDescription(getAccounts),
@@ -576,6 +591,7 @@ export function createChatTools(
     {
       name: "chat_delete_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: delete a Google Chat message the user sent (or, as a space manager, another's). " +
         "It cannot be undone. force also deletes the replies in its thread. Needs scope chat.messages. " +
@@ -601,6 +617,7 @@ export function createChatTools(
     {
       name: "chat_remove_member",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE: remove a person from a Google Chat space by email or membership name " +
         "(spaces/X/members/Y). They lose access until re-added. Needs scope chat.memberships. " +
@@ -626,6 +643,7 @@ export function createChatTools(
     {
       name: "chat_update_member_role",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Set a space member's role to manager (ROLE_ASSISTANT_MANAGER) or member (ROLE_MEMBER) by email " +
         "or membership name. Needs scope chat.memberships. " + accountDescription(getAccounts),
@@ -654,6 +672,7 @@ export function createChatTools(
     {
       name: "chat_add_reaction",
       readOnly: false,
+      access: "send_share_delete",
       description: "Add an emoji reaction (unicode, e.g. a thumbs-up character) to a Google Chat message as the user. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -678,6 +697,7 @@ export function createChatTools(
     {
       name: "chat_list_reactions",
       readOnly: true,
+      access: "read",
       description: "List emoji reactions on a Google Chat message: reaction name, emoji, user. Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -714,6 +734,7 @@ export function createChatTools(
     {
       name: "chat_remove_reaction",
       readOnly: false,
+      access: "send_share_delete",
       description: "DESTRUCTIVE: remove one of the user's emoji reactions, by full reaction name (spaces/X/messages/Y/reactions/Z, from chat_list_reactions). Needs scope chat.messages. " + accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
@@ -732,6 +753,7 @@ export function createChatTools(
     {
       name: "chat_list_pins",
       readOnly: true,
+      access: "read",
       description:
         "List the pinned messages in a Google Chat space (pin names and the messages they pin). " +
         "Needs scope chat.spaces or chat.spaces.readonly. " +
@@ -761,6 +783,7 @@ export function createChatTools(
     {
       name: "chat_pin_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Pin a message in a Google Chat space so everyone sees it highlighted. Needs scope chat.spaces. " +
         accountDescription(getAccounts),
@@ -785,6 +808,7 @@ export function createChatTools(
     {
       name: "chat_unpin_message",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Unpin a pinned message in a Google Chat space. Pass the pin name from chat_list_pins " +
         "(spaces/X/messagePins/Y) or a message name, whose id equals its pin id. Needs scope chat.spaces. " +
@@ -813,6 +837,7 @@ export function createChatTools(
     {
       name: "chat_delete_space",
       readOnly: false,
+      access: "send_share_delete",
       description:
         "DESTRUCTIVE AND PERMANENT: delete a Google Chat space and all its messages and memberships. " +
         "It cannot be undone and there is no trash. The caller must be allowed to delete the space (its owner/manager). " +
@@ -834,6 +859,7 @@ export function createChatTools(
     {
       name: "chat_get_read_state",
       readOnly: true,
+      access: "read",
       description:
         "Get the signed-in user's read state for a space (lastReadTime: messages after it show as unread). " +
         "With thread, returns that thread's read state instead. Only the caller's own state is available. " +
@@ -864,6 +890,7 @@ export function createChatTools(
     {
       name: "chat_mark_space_read",
       readOnly: false,
+      access: "write",
       description:
         "Set the signed-in user's last-read time for a space. Default is now, which marks the whole space read. " +
         "Pass an earlier RFC 3339 read_time to mark it (partly) unread. Only top-level messages are affected, not thread replies. " +
@@ -894,6 +921,7 @@ export function createChatTools(
     {
       name: "chat_get_notification_setting",
       readOnly: true,
+      access: "read",
       description:
         "Get the signed-in user's notification and mute settings for a Google Chat space. " +
         "Needs scope chat.users.spacesettings. " +
@@ -911,6 +939,7 @@ export function createChatTools(
     {
       name: "chat_set_notification_setting",
       readOnly: false,
+      access: "write",
       description:
         "Change the signed-in user's notifications for a space: notification_setting ALL, MAIN_CONVERSATIONS, FOR_YOU or OFF " +
         "(MAIN_CONVERSATIONS and FOR_YOU are unavailable in 1:1 DMs) and/or mute_setting MUTED or UNMUTED. " +
@@ -957,6 +986,7 @@ export function createChatTools(
     {
       name: "chat_search_messages",
       readOnly: true,
+      access: "read",
       description:
         "Search Google Chat messages across every DM and space the user belongs to, or narrow with filter terms. " +
         "query is the Chat search filter: keywords plus fields such as sender.name = \"users/a@b.c\", " +
@@ -998,35 +1028,52 @@ export function createChatTools(
     {
       name: "chat_upload_attachment",
       readOnly: false,
+      access: "send_share_delete",
       description:
-        "Upload a local file (up to 200 MB) and post it as an attachment in a Google Chat space, with " +
-        "optional message text and thread reply. Reads the file from disk. Needs scope chat.messages. " +
+        "Upload a file and post it as an attachment in a Google Chat space, with optional message text and " +
+        "thread reply. The file comes from file_path (local server, up to 200 MB) or inline as content_base64 " +
+        "with filename (up to 10 MB). Needs scope chat.messages. " +
         accountDescription(getAccounts),
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
           space,
-          file_path: { type: "string" as const, description: "Local path of the file to upload" },
+          file_path: { type: "string" as const, description: "Local path of the file to upload (local server only)" },
+          content_base64: { type: "string" as const, description: "File bytes, base64-encoded; use instead of file_path" },
+          filename: { type: "string" as const, description: "File name; required with content_base64" },
           text: { type: "string" as const, description: "Optional message text" },
           mime_type: { type: "string" as const, description: "Optional MIME type (guessed from the extension otherwise)" },
           thread_key: { type: "string" as const, description: "Optional client thread key to reply in or start" },
           thread_name: { type: "string" as const, description: "Optional existing thread name (spaces/X/threads/Y)" },
         },
-        required: ["account", "space", "file_path"],
+        required: ["account", "space"],
       },
-      handler: async (args: { account: string; space: string; file_path: string; text?: string; mime_type?: string; thread_key?: string; thread_name?: string }) =>
+      handler: async (args: { account: string; space: string; file_path?: string; content_base64?: string; filename?: string; text?: string; mime_type?: string; thread_key?: string; thread_name?: string }) =>
         withScope(args.account, NEEDS.messagesWrite, scopes, async () => {
-          const size = statSync(args.file_path).size;
-          if (size > 200 * 1024 * 1024) throw new Error("file exceeds Chat's 200 MB limit");
+          if (!args.file_path === !args.content_base64) throw new Error("Provide exactly one of file_path and content_base64.");
+          let filename: string;
+          let body: Readable;
+          let size: number;
+          if (args.content_base64 !== undefined) {
+            if (!args.filename) throw new Error("filename is required with content_base64.");
+            const f = decodeInlineFile({ filename: args.filename, content_base64: args.content_base64 });
+            filename = f.filename;
+            size = f.data.length;
+            body = Readable.from([f.data]);
+          } else {
+            size = statSync(args.file_path!).size;
+            if (size > 200 * 1024 * 1024) throw new Error("file exceeds Chat's 200 MB limit");
+            filename = basename(args.file_path!);
+            body = createReadStream(args.file_path!);
+          }
           const chat = await getClient(args.account);
           const parent = spaceName(args.space);
-          const filename = basename(args.file_path);
           const mimeType = args.mime_type ?? MIME[extname(filename).toLowerCase()] ?? "application/octet-stream";
           const up = await chat.media.upload({
             parent,
             requestBody: { filename },
-            media: { mimeType, body: createReadStream(args.file_path) },
+            media: { mimeType, body },
           } as never);
           const token = (up.data as chat_v1.Schema$UploadAttachmentResponse).attachmentDataRef?.attachmentUploadToken;
           if (!token) throw new Error("upload returned no attachment token");
@@ -1041,6 +1088,64 @@ export function createChatTools(
           }
           const res = await chat.spaces.messages.create(request as never);
           return asText({ ...summarizeMessage(res.data as chat_v1.Schema$Message), uploaded: filename, bytes: size });
+        }),
+    },
+    {
+      name: "chat_download_attachment",
+      readOnly: true,
+      access: "read",
+      description:
+        "Save a message's uploaded file attachments into dest_dir (absolute path, local server; refuses to " +
+        "overwrite), or omit dest_dir to return them inline (each up to 10 MB). " +
+        "Drive-file attachments are skipped (use drive_download). Needs scope chat.messages. " +
+        accountDescription(getAccounts),
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          account,
+          message: { type: "string" as const, description: "Message name (spaces/X/messages/Y)" },
+          dest_dir: { type: "string" as const, description: "Absolute directory to save into (local server only). Omit to return inline." },
+        },
+        required: ["account", "message"],
+      },
+      handler: async (args: { account: string; message: string; dest_dir?: string }) =>
+        withScope(args.account, NEEDS.messagesRead, scopes, async () => {
+          const chat = await getClient(args.account);
+          const msg = (await chat.spaces.messages.get({ name: args.message })).data as chat_v1.Schema$Message;
+          if (!args.dest_dir) {
+            const summary: Array<Record<string, unknown>> = [];
+            const resources: ToolContent[] = [];
+            for (const a of msg.attachment ?? []) {
+              const ref = a.attachmentDataRef?.resourceName;
+              if (!ref) {
+                summary.push({ name: a.contentName, skipped: "not an uploaded file", driveFileId: a.driveDataRef?.driveFileId });
+                continue;
+              }
+              const res = await chat.media.download({ resourceName: ref, alt: "media" } as never, { responseType: "arraybuffer" });
+              const name = basename(a.contentName ?? "attachment");
+              const one = inlineFile(`gchat://${args.message}/${encodeURIComponent(name)}`, name, a.contentType || "application/octet-stream", Buffer.from(res.data as ArrayBuffer));
+              summary.push(JSON.parse((one.content[0] as { text: string }).text));
+              resources.push(one.content[1]);
+            }
+            return { content: [{ type: "text" as const, text: JSON.stringify(summary) }, ...resources] };
+          }
+          const destDir = args.dest_dir;
+          mkdirSync(destDir, { recursive: true });
+          const saved: Array<Record<string, unknown>> = [];
+          for (const a of msg.attachment ?? []) {
+            const ref = a.attachmentDataRef?.resourceName;
+            if (!ref) {
+              saved.push({ name: a.contentName, skipped: "not an uploaded file", driveFileId: a.driveDataRef?.driveFileId });
+              continue;
+            }
+            const dest = join(destDir, basename(a.contentName ?? "attachment"));
+            if (existsSync(dest)) throw new Error(`refusing to overwrite ${dest}`);
+            const res = await chat.media.download({ resourceName: ref, alt: "media" } as never, { responseType: "arraybuffer" });
+            const buf = Buffer.from(res.data as ArrayBuffer);
+            writeFileSync(dest, buf);
+            saved.push({ name: a.contentName, path: dest, bytes: buf.length });
+          }
+          return asText(saved);
         }),
     },
   ];

@@ -5,6 +5,7 @@ import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
+import { assertInlineSize, decodeInlineFile, inlineFile, type ToolDef } from "./types.js";
 
 type DriveClient = drive_v3.Drive;
 
@@ -28,6 +29,18 @@ const fileFields = "id,name,mimeType,description,createdTime,modifiedTime,size,w
 const metadataFields = `${fileFields},md5Checksum,version`;
 const folderFields = "id,name,mimeType,modifiedTime,size,starred,owners(displayName,emailAddress),webViewLink,parents";
 const revisionFields = "id,mimeType,modifiedTime,lastModifyingUser(displayName,emailAddress),size,keepForever,published,exportLinks";
+/** Omit destination_path to get the bytes back in the result (the remote connector's only route). */
+const destinationPath = {
+  type: "string",
+  description: "Destination path on disk (local server only). Omit to return the file inline in the result, up to 10 MB.",
+};
+
+async function inlineMeta(drive: DriveClient, fileId: string): Promise<{ name: string; mimeType: string; size?: string | null }> {
+  const res = await drive.files.get({ fileId, fields: "name,mimeType,size", supportsAllDrives: true } as never);
+  const d = (res as { data: drive_v3.Schema$File }).data;
+  return { name: d.name || fileId, mimeType: d.mimeType || "application/octet-stream", size: d.size };
+}
+
 const permissionFields = "permissions(id,type,emailAddress,displayName,role,allowFileDiscovery,expirationTime)";
 
 /**
@@ -71,13 +84,13 @@ function bodyFor(html: string | undefined, text: string | undefined): string | u
 }
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 export function createDriveTools(
   getClient: (account: string) => DriveClient | Promise<DriveClient> = getDrive,
   getAccounts: () => string[] = getAccountNames
-) {
+): ToolDef[] {
   const account = { type: "string" as const, description: "Account label" };
   const fileId = { type: "string" as const, description: "Drive file ID" };
 
@@ -86,7 +99,19 @@ export function createDriveTools(
       name: "drive_search",
 
       readOnly: true,
+      access: "read",
       description: `Search files in a specific Google Drive account. ${accountDescription(getAccounts)}`,
+      output: [
+        '[].id: string',
+        '[].name: string',
+        '[].mimeType: string',
+        '[].description?: string',
+        '[].createdTime?: string',
+        '[].modifiedTime?: string',
+        '[].size?: string',
+        '[].webViewLink?: string',
+        '[].parents?[]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -112,11 +137,29 @@ export function createDriveTools(
       name: "drive_list_recent",
 
       readOnly: true,
+      access: "read",
       description:
         "List files in a Drive folder changed since a date, newest first: id, name, mimeType, " +
         "modifiedTime, lastModifyingUser, webViewLink and path (the subfolder chain below the " +
         "given folder). recursive=true walks subfolders (up to max_folders). since takes a date " +
         `(YYYY-MM-DD, read as UTC midnight) or an ISO timestamp. ${accountDescription(getAccounts)}`,
+      output: [
+        'folderId: string',
+        'since: string',
+        'foldersVisited: number',
+        'truncatedFolders: boolean',
+        'count: number',
+        'totalMatched: number',
+        'files[].id: string',
+        'files[].name: string',
+        'files[].mimeType: string',
+        'files[].modifiedTime?: string',
+        'files[].lastModifyingUser?.displayName?: string',
+        'files[].lastModifyingUser?.emailAddress?: string',
+        'files[].webViewLink?: string',
+        'files[].parents?[]: string',
+        'files[].path: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -211,6 +254,7 @@ export function createDriveTools(
       name: "drive_get_metadata",
 
       readOnly: true,
+      access: "read",
       description: `Get metadata for a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -227,6 +271,7 @@ export function createDriveTools(
       name: "drive_get_permissions",
 
       readOnly: true,
+      access: "read",
       description: `List permissions for a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -243,21 +288,31 @@ export function createDriveTools(
       name: "drive_download",
 
       readOnly: false,
-      description: `Download a Drive file to disk. ${accountDescription(getAccounts)}`,
+      access: "write",
+      description:
+        "Download a binary Drive file: to disk with destination_path (local server), or inline in the " +
+        `result without it (up to 10 MB). Google-native files need drive_export. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
           file_id: fileId,
-          destination_path: { type: "string", description: "Destination path on disk" },
+          destination_path: destinationPath,
         },
-        required: ["account", "file_id", "destination_path"],
+        required: ["account", "file_id"],
       },
-      handler: async (args: { account: string; file_id: string; destination_path: string }) => {
+      handler: async (args: { account: string; file_id: string; destination_path?: string }) => {
         const drive = await getClient(args.account);
+        if (!args.destination_path) {
+          const meta = await inlineMeta(drive, args.file_id);
+          if (meta.size == null) throw new Error(`${meta.name} is a Google-native file (${meta.mimeType}); use drive_export.`);
+          assertInlineSize(Number(meta.size), meta.name);
+          const res = await drive.files.get({ fileId: args.file_id, alt: "media", supportsAllDrives: true }, { responseType: "arraybuffer" });
+          return inlineFile(`gdrive://${args.file_id}`, meta.name, meta.mimeType, Buffer.from(res.data as unknown as ArrayBuffer), { fileId: args.file_id });
+        }
         fs.mkdirSync(path.dirname(args.destination_path), { recursive: true });
         const res = await drive.files.get(
-          { fileId: args.file_id, alt: "media" },
+          { fileId: args.file_id, alt: "media", supportsAllDrives: true },
           { responseType: "stream" }
         );
         await pipeline(res.data as unknown as Readable, fs.createWriteStream(args.destination_path));
@@ -269,27 +324,37 @@ export function createDriveTools(
       name: "drive_export",
 
       readOnly: false,
+      access: "write",
       description:
-        "Export a Google-native file (Doc, Sheet, Slides) to disk in another format, for example " +
-        "text/html, application/pdf, or text/plain. Use drive_download for files that are already " +
-        `binary. ${accountDescription(getAccounts)}`,
+        "Export a Google-native file (Doc, Sheet, Slides) in another format, for example " +
+        "text/html, application/pdf, or text/plain: to disk with destination_path (local server), or inline " +
+        `without it (up to 10 MB). Use drive_download for files that are already binary. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
           file_id: fileId,
           export_mime_type: { type: "string", description: "Target format, e.g. text/html, text/plain, application/pdf" },
-          destination_path: { type: "string", description: "Destination path on disk" },
+          destination_path: destinationPath,
         },
-        required: ["account", "file_id", "export_mime_type", "destination_path"],
+        required: ["account", "file_id", "export_mime_type"],
       },
       handler: async (args: {
         account: string;
         file_id: string;
         export_mime_type: string;
-        destination_path: string;
+        destination_path?: string;
       }) => {
         const drive = await getClient(args.account);
+        if (!args.destination_path) {
+          const meta = await inlineMeta(drive, args.file_id);
+          const res = await drive.files.export(
+            { fileId: args.file_id, mimeType: args.export_mime_type },
+            { responseType: "arraybuffer" }
+          );
+          const data = Buffer.from(res.data as unknown as ArrayBuffer);
+          return inlineFile(`gdrive://${args.file_id}`, meta.name, args.export_mime_type, data, { fileId: args.file_id });
+        }
         fs.mkdirSync(path.dirname(args.destination_path), { recursive: true });
         const res = await drive.files.export(
           { fileId: args.file_id, mimeType: args.export_mime_type },
@@ -304,6 +369,7 @@ export function createDriveTools(
       name: "drive_share",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Share a Drive file or folder with one user (email) or many (emails) in one call, all " +
         "with the same role. Each address is shared independently: with emails the result lists " +
@@ -375,6 +441,7 @@ export function createDriveTools(
       name: "drive_unshare",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Remove one permission from a Drive file. Get the permission id from drive_get_permissions. " +
         `${accountDescription(getAccounts)}`,
@@ -397,6 +464,7 @@ export function createDriveTools(
       name: "drive_create",
 
       readOnly: false,
+      access: "write",
       description:
         "Create a Drive file or folder. `mime_type` accepts the shorthands doc, sheet, slides and " +
         "folder, or any explicit mime type. Pass `html` to get a formatted Google Doc — headings, " +
@@ -473,6 +541,7 @@ export function createDriveTools(
       name: "drive_update_content",
 
       readOnly: false,
+      access: "write",
       description:
         "Replace the contents of an existing Drive file. Pass `html` to rewrite a Google Doc with " +
         "formatting intact. This overwrites the whole file; read it first if you mean to edit it. " +
@@ -513,39 +582,52 @@ export function createDriveTools(
       name: "drive_upload",
 
       readOnly: false,
+      access: "write",
       description:
-        "Upload a local file to Drive. Set `convert` to true to turn it into the matching " +
-        `Google-native type. ${accountDescription(getAccounts)}`,
+        "Upload a file to Drive: from source_path (local server) or inline as content_base64 with name. " +
+        `Set convert to true to turn it into the matching Google-native type. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
         properties: {
           account,
-          source_path: { type: "string", description: "Path to the local file" },
-          name: { type: "string", description: "Name in Drive (default: the file's own name)" },
+          source_path: { type: "string", description: "Path to the local file (local server only)" },
+          content_base64: { type: "string", description: "File bytes, base64-encoded (up to 10 MB); use instead of source_path" },
+          name: { type: "string", description: "Name in Drive (default: the file's own name; required with content_base64)" },
           parent_id: { type: "string", description: "Parent folder ID (default: My Drive root)" },
           content_mime_type: { type: "string", description: "Mime type of the local file" },
           convert: { type: "boolean", description: "Convert to the matching Google-native type" },
         },
-        required: ["account", "source_path"],
+        required: ["account"],
       },
       handler: async (args: {
         account: string;
-        source_path: string;
+        source_path?: string;
+        content_base64?: string;
         name?: string;
         parent_id?: string;
         content_mime_type?: string;
         convert?: boolean;
       }) => {
         const drive = await getClient(args.account);
-        if (!fs.existsSync(args.source_path)) {
-          throw new Error(`No such file: ${args.source_path}`);
+        if (!args.source_path === !args.content_base64) throw new Error("Provide exactly one of source_path and content_base64.");
+        let fileName: string;
+        let body: Readable;
+        if (args.content_base64 !== undefined) {
+          if (!args.name) throw new Error("name is required with content_base64.");
+          const f = decodeInlineFile({ filename: args.name, content_base64: args.content_base64 });
+          fileName = args.name;
+          body = Readable.from([f.data]);
+        } else {
+          if (!fs.existsSync(args.source_path!)) throw new Error(`No such file: ${args.source_path}`);
+          fileName = path.basename(args.source_path!);
+          body = fs.createReadStream(args.source_path!);
         }
         const requestBody: Record<string, unknown> = {
-          name: args.name || path.basename(args.source_path),
+          name: args.name || fileName,
           ...(args.parent_id ? { parents: [args.parent_id] } : {}),
         };
         if (args.convert) {
-          const ext = path.extname(args.source_path).toLowerCase();
+          const ext = path.extname(fileName).toLowerCase();
           const target =
             ext === ".csv" || ext === ".xlsx" || ext === ".xls"
               ? NATIVE_TYPES.sheet
@@ -558,7 +640,7 @@ export function createDriveTools(
           requestBody,
           media: {
             ...(args.content_mime_type ? { mimeType: args.content_mime_type } : {}),
-            body: fs.createReadStream(args.source_path),
+            body,
           },
           fields: fileFields,
           supportsAllDrives: true,
@@ -570,6 +652,7 @@ export function createDriveTools(
       name: "drive_rename",
 
       readOnly: false,
+      access: "write",
       description: `Rename a Drive file or folder. The file ID and every existing link are unchanged. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -591,6 +674,7 @@ export function createDriveTools(
       name: "drive_move",
 
       readOnly: false,
+      access: "send_share_delete",
       description: `Move a Drive file into another folder. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -619,6 +703,7 @@ export function createDriveTools(
       name: "drive_copy",
 
       readOnly: false,
+      access: "write",
       description: `Copy a Drive file. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -648,6 +733,7 @@ export function createDriveTools(
       name: "drive_trash",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Move a Drive file to the trash, where it stays recoverable. There is deliberately no " +
         `permanent-delete tool. ${accountDescription(getAccounts)}`,
@@ -671,6 +757,7 @@ export function createDriveTools(
       name: "drive_untrash",
 
       readOnly: false,
+      access: "write",
       description: `Restore a Drive file from the trash. ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -692,11 +779,27 @@ export function createDriveTools(
       name: "drive_list_folder",
 
       readOnly: true,
+      access: "read",
       description:
         "List the direct children of a Drive folder, one page per call: id, name, mimeType, " +
         "modifiedTime, size, starred, owners, webViewLink. Pass the returned nextPageToken back as " +
         "page_token for the next page. Works in shared drives. Use drive_search for queries and " +
         `drive_list_recent for changes since a date. ${accountDescription(getAccounts)}`,
+      output: [
+        'folderId: string',
+        'count: number',
+        'nextPageToken: string|null',
+        'files[].id: string',
+        'files[].name: string',
+        'files[].mimeType: string',
+        'files[].modifiedTime?: string',
+        'files[].size?: string',
+        'files[].starred?: boolean',
+        'files[].owners?[].displayName?: string',
+        'files[].owners?[].emailAddress?: string',
+        'files[].webViewLink?: string',
+        'files[].parents?[]: string',
+      ],
       inputSchema: {
         type: "object" as const,
         properties: {
@@ -741,6 +844,7 @@ export function createDriveTools(
       name: "drive_list_shared_drives",
 
       readOnly: true,
+      access: "read",
       description:
         "List the shared drives (team drives) the account can see: id, name, createdTime, hidden. " +
         "Use a shared drive's id as a folder_id for drive_list_folder or as a parent_id. " +
@@ -771,6 +875,7 @@ export function createDriveTools(
       name: "drive_list_revisions",
 
       readOnly: true,
+      access: "read",
       description:
         "List a file's saved revisions (version history), oldest first: id, modifiedTime, " +
         "lastModifyingUser, size, keepForever, exportLinks. Google-native files (Docs, Sheets, " +
@@ -808,8 +913,10 @@ export function createDriveTools(
       name: "drive_download_revision",
 
       readOnly: false,
+      access: "write",
       description:
-        "Download one revision of a binary Drive file (PDF, image, uploaded Office file) to disk. " +
+        "Download one revision of a binary Drive file (PDF, image, uploaded Office file): to disk with " +
+        "destination_path (local server), or inline without it (up to 10 MB). " +
         "Get the revision id from drive_list_revisions. Not available for Google-native files, " +
         "which only expose exportLinks. Writes a local file, so it is a write tool. " +
         `${accountDescription(getAccounts)}`,
@@ -819,12 +926,23 @@ export function createDriveTools(
           account,
           file_id: fileId,
           revision_id: { type: "string", description: "Revision ID from drive_list_revisions" },
-          destination_path: { type: "string", description: "Destination path on disk" },
+          destination_path: destinationPath,
         },
-        required: ["account", "file_id", "revision_id", "destination_path"],
+        required: ["account", "file_id", "revision_id"],
       },
-      handler: async (args: { account: string; file_id: string; revision_id: string; destination_path: string }) => {
+      handler: async (args: { account: string; file_id: string; revision_id: string; destination_path?: string }) => {
         const drive = await getClient(args.account);
+        if (!args.destination_path) {
+          const rev = (await drive.revisions.get({ fileId: args.file_id, revisionId: args.revision_id, fields: "mimeType,size,originalFilename" } as never)) as { data: drive_v3.Schema$Revision };
+          const name = rev.data.originalFilename || `${args.file_id}@${args.revision_id}`;
+          if (rev.data.size != null) assertInlineSize(Number(rev.data.size), name);
+          const res = await drive.revisions.get(
+            { fileId: args.file_id, revisionId: args.revision_id, alt: "media" } as never,
+            { responseType: "arraybuffer" }
+          );
+          return inlineFile(`gdrive://${args.file_id}/revisions/${args.revision_id}`, name, rev.data.mimeType || "application/octet-stream",
+            Buffer.from((res as unknown as { data: ArrayBuffer }).data), { fileId: args.file_id, revisionId: args.revision_id });
+        }
         fs.mkdirSync(path.dirname(args.destination_path), { recursive: true });
         const res = await drive.revisions.get(
           { fileId: args.file_id, revisionId: args.revision_id, alt: "media" } as never,
@@ -839,6 +957,7 @@ export function createDriveTools(
       name: "drive_update_permission",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Change an existing permission in place: a new role (reader, commenter, writer, " +
         "fileOrganizer, organizer) and/or an expiration time (ISO 8601; expiry applies to user " +
@@ -885,6 +1004,7 @@ export function createDriveTools(
       name: "drive_transfer_ownership",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Hand ownership of a My Drive file to another user. mode=direct sets role owner with " +
         "transferOwnership: it works inside one Google Workspace domain. mode=pending marks the " +
@@ -949,6 +1069,7 @@ export function createDriveTools(
       name: "drive_set_link_sharing",
 
       readOnly: false,
+      access: "send_share_delete",
       description:
         "Turn link sharing on or off for a file or folder. access=anyone: anyone with the link; " +
         "access=domain (needs domain): anyone in that Workspace domain with the link; access=off " +
@@ -1023,6 +1144,7 @@ export function createDriveTools(
       name: "drive_star",
 
       readOnly: false,
+      access: "write",
       description: `Star or unstar a Drive file or folder (starred=false unstars). ${accountDescription(getAccounts)}`,
       inputSchema: {
         type: "object" as const,
@@ -1048,6 +1170,7 @@ export function createDriveTools(
       name: "drive_update_metadata",
 
       readOnly: false,
+      access: "write",
       description:
         "Update a file's description and/or custom properties without touching its content. " +
         "properties is a string-to-string map merged into the file's existing properties; a null " +
@@ -1089,6 +1212,7 @@ export function createDriveTools(
       name: "drive_get_storage_quota",
 
       readOnly: true,
+      access: "read",
       description:
         "Storage quota and usage for the account (bytes): limit, usage, usageInDrive, " +
         "usageInDriveTrash, plus the signed-in user. limit is absent for unlimited plans. " +

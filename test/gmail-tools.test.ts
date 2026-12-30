@@ -149,16 +149,16 @@ test("profile and history", async () => {
 
 test("a token lacking the needed scope is refused with a re-auth message before any call", async () => {
   const noSettings = setup([`${A}gmail.modify`, `${A}gmail.compose`, `${A}gmail.labels`]);
-  for (const n of ["gmail_list_filters", "gmail_create_filter", "gmail_set_vacation", "gmail_update_signature"]) {
+  for (const n of ["gmail_create_filter", "gmail_set_vacation", "gmail_update_signature"]) {
     await assert.rejects(() => noSettings.call(n, { enabled: false, from: "a", archive: true, send_as_email: "a", signature: "" }), ScopeError);
   }
   const readOnly = setup([`${A}gmail.readonly`]);
   await assert.rejects(() => readOnly.call("gmail_trash", { message_ids: ["m"] }), ScopeError);
   await assert.rejects(() => readOnly.call("gmail_send_draft", { draft_id: "d" }), ScopeError);
   await assert.rejects(() => readOnly.call("gmail_create_label", { name: "x" }), ScopeError);
-  await readOnly.call("gmail_get_profile", {});
+  for (const n of ["gmail_get_profile", "gmail_list_filters", "gmail_get_vacation", "gmail_list_send_as"]) await readOnly.call(n, {});
   assert.equal(noSettings.calls.length, 0);
-  assert.equal(readOnly.calls.length, 1);
+  assert.equal(readOnly.calls.length, 4);
   const unknown = setup(undefined);
   await unknown.call("gmail_trash", { message_ids: ["m"] });
   assert.equal(unknown.calls.length, 1, "a token that records no scopes defers to Google");

@@ -3,6 +3,7 @@ import test from "node:test";
 import { gmailTools } from "../src/tools/gmail.js";
 import { calendarTools } from "../src/tools/calendar.js";
 import { driveTools } from "../src/tools/drive.js";
+import { driveTransferTool } from "../src/tools/drive-transfer.js";
 import { docsTools } from "../src/tools/docs.js";
 import { slidesTools } from "../src/tools/slides.js";
 import { sheetsTools } from "../src/tools/sheets.js";
@@ -19,6 +20,7 @@ const all = [
   ...gmailTools,
   ...calendarTools,
   ...driveTools,
+  driveTransferTool,
   ...docsTools,
   ...slidesTools,
   ...sheetsTools,
@@ -36,7 +38,7 @@ const EXPECTED_WRITES = [
   "gmail_trash", "gmail_untrash", "gmail_send_draft", "gmail_create_label", "gmail_update_label", "gmail_delete_label",
   "gmail_create_filter", "gmail_delete_filter", "gmail_set_vacation", "gmail_update_signature",
   "calendar_create_event", "calendar_update_event", "calendar_rsvp", "calendar_delete_event",
-  "drive_download", "drive_export", "drive_share", "drive_unshare", "drive_create", "drive_update_content",
+  "drive_download", "drive_export", "drive_transfer", "drive_share", "drive_unshare", "drive_create", "drive_update_content",
   "drive_upload", "drive_rename", "drive_move", "drive_copy", "drive_trash", "drive_untrash",
   "docs_add_comment", "docs_reply_comment", "docs_resolve_comment", "docs_add_tab", "docs_rename_tab",
   "docs_delete_tab", "docs_write_tab", "docs_write_markdown", "docs_append_to_tab", "docs_replace_text",
@@ -54,6 +56,8 @@ const EXPECTED_WRITES = [
   "meet_create_space", "meet_update_space", "meet_end_active_conference",
   "drive_download_revision", "drive_update_permission", "drive_transfer_ownership", "drive_set_link_sharing",
   "drive_star", "drive_update_metadata", "forms_add_questions", "forms_batch_update",
+  "forms_set_publish_settings", "forms_update_info", "forms_update_settings", "forms_update_item",
+  "forms_move_item", "forms_delete_item", "forms_watch_create", "forms_watch_renew", "forms_watch_delete",
   "sheets_clear_range", "sheets_create", "sheets_add_tab", "sheets_rename_tab", "sheets_delete_tab",
   "slides_save_thumbnail", "slides_delete_slide", "slides_duplicate_slide", "slides_reorder_slides",
   "slides_insert_image", "slides_set_speaker_notes", "docs_reopen_comment", "docs_delete_comment",

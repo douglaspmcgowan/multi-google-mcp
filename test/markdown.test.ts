@@ -273,7 +273,10 @@ test("docs_heading_link builds tab + heading URLs and prefers exact matches", as
   assert.equal(byId.tabId, "t.0");
   const list = json(await link({ account: "b", document_id: "doc-9" }));
   assert.equal(list.headings.length, 3);
-  await assert.rejects(link({ account: "b", document_id: "doc-9", heading: "missing" }), /no heading matches/);
+  for (const heading of ["missing", "**"]) await assert.rejects(link({ account: "b", document_id: "doc-9", heading }), /no heading matches/);
+  for (const heading of ["**Next**", "***Next***", "## Next", "[*Ne*xt](https://example.com)"]) {
+    assert.equal(json(await link({ account: "b", document_id: "doc-9", heading })).url, next.url, heading);
+  }
 });
 
 test("docs_write_markdown replace mode writes into the named tab", async () => {

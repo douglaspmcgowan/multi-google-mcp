@@ -1,6 +1,6 @@
 import { getAuthenticatedClient } from "../auth.js";
 import { getAccountNames } from "../config.js";
-import { grantedScopes, withScope, type ScopeLookup } from "../scopes.js";
+import { SCOPE, grantedScopes, needsSignIn, signInMessage, withScope, type ScopeLookup } from "../scopes.js";
 import type { ToolDef } from "./types.js";
 
 export const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
@@ -264,7 +264,7 @@ export async function queryFreeBusy(
         busy: merged.map((i) => ({ start: new Date(i.start).toISOString(), end: new Date(i.end).toISOString() })),
       };
     } catch (e) {
-      perAccount[account] = { error: (e as Error).message };
+      perAccount[account] = { error: needsSignIn(e) ? signInMessage(account) : (e as Error).message };
     }
   }
   const free = computeFreeWindows(allBusy, timeMin, timeMax, args.min_minutes ?? 30, args.working_hours);
@@ -282,6 +282,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_freebusy",
     readOnly: true,
+    access: "read",
     description: `Find shared free time across accounts. Returns each account's busy intervals and the merged free windows (free on every listed account) of at least min_minutes. One account failing is reported in its own entry. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -303,13 +304,26 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: FreeBusyArgs) => {
       const result = await queryFreeBusy(getCalendar, getAccountNames(), args);
-      return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(result) }] };
     },
   },
   {
     name: "calendar_list_events",
     readOnly: true,
+    access: "read",
     description: `List upcoming events from a Google Calendar account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].summary?: string',
+      '[].start?: string',
+      '[].end?: string',
+      '[].location?: string',
+      '[].description?: string',
+      '[].status?: string',
+      '[].organizer?: string',
+      '[].attendees?[].email?: string',
+      '[].attendees?[].response?: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -353,12 +367,13 @@ export const calendarTools: ToolDef[] = [
         attendees: e.attendees?.map((a) => ({ email: a.email, response: a.responseStatus })),
       }));
 
-      return { content: [{ type: "text" as const, text: JSON.stringify(events, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(events) }] };
     },
   },
   {
     name: "calendar_create_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Create a calendar event in a specific Google account. start/end accept ISO 8601 date-times, or YYYY-MM-DD for an all-day event (end date is exclusive). Optional: recurrence (RRULE), reminders, color, visibility, and add_meet to attach a Google Meet link. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -386,21 +401,13 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: EventOptions & { account: string; summary: string; start: string; end: string; calendar_id?: string; send_updates?: SendUpdates }) => {
       const cal = await getCalendar(args.account);
-      const res = await insertEvent(cal, args);
-      const link = meetLink(res.data);
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `Event created: "${res.data.summary}" (${res.data.htmlLink})${link ? ` Meet: ${link}` : ""}`,
-          },
-        ],
-      };
+      return asText(describeEvent((await insertEvent(cal, args)).data));
     },
   },
   {
     name: "calendar_update_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Update an existing calendar event. Only the fields you pass change; attendees, when given, replaces the whole attendee list. start/end accept ISO 8601 date-times or YYYY-MM-DD for all-day. Also supports recurrence, reminders, color, visibility, and add_meet. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -425,16 +432,13 @@ export const calendarTools: ToolDef[] = [
     },
     handler: async (args: EventOptions & { account: string; event_id: string; calendar_id?: string; send_updates?: SendUpdates }) => {
       const cal = await getCalendar(args.account);
-      const res = await patchEvent(cal, args);
-      const link = meetLink(res.data);
-      return {
-        content: [{ type: "text" as const, text: `Event updated: "${res.data.summary}"${link ? ` Meet: ${link}` : ""}` }],
-      };
+      return asText(describeEvent((await patchEvent(cal, args)).data));
     },
   },
   {
     name: "calendar_rsvp",
     readOnly: false,
+    access: "send_share_delete",
     description: `Respond to a calendar invite as this account (accepted, declined or tentative). ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -468,6 +472,7 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_delete_event",
     readOnly: false,
+    access: "send_share_delete",
     description: `Delete a calendar event. ${accountDescription()}`,
     inputSchema: {
       type: "object" as const,
@@ -490,7 +495,14 @@ export const calendarTools: ToolDef[] = [
   {
     name: "calendar_list_calendars",
     readOnly: true,
+    access: "read",
     description: `List all calendars in a Google account. ${accountDescription()}`,
+    output: [
+      '[].id: string',
+      '[].summary: string',
+      '[].primary: boolean',
+      '[].accessRole: string',
+    ],
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -507,13 +519,13 @@ export const calendarTools: ToolDef[] = [
         primary: c.primary || false,
         accessRole: c.accessRole,
       }));
-      return { content: [{ type: "text" as const, text: JSON.stringify(calendars, null, 2) }] };
+      return { content: [{ type: "text" as const, text: JSON.stringify(calendars) }] };
     },
   },
 ];
 
 function asText(value: unknown) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+  return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
 function describeEvent(e: any) {
@@ -554,18 +566,22 @@ export function createCalendarExtraTools(
   const account = { type: "string" as const, description: "Account label" };
   const calendarId = { type: "string" as const, description: "Calendar ID (default: 'primary')" };
   const eventId = { type: "string" as const, description: "Event ID" };
-  // Event tools accept either the full or the events-only grant; calendar, ACL and settings tools need the full one.
+  // Event writes accept the full or the events-only grant; calendar and ACL tools need the full one.
+  // Reads also accept calendar.readonly, except ACL reads, which Google refuses with it.
   const runEvents = <T>(acct: string, fn: () => Promise<T>) => withScope(acct, [CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE], lookup, fn);
+  const runEventReads = <T>(acct: string, fn: () => Promise<T>) => withScope(acct, [CALENDAR_SCOPE, CALENDAR_EVENTS_SCOPE, SCOPE.calendarReadonly], lookup, fn);
+  const runCalendarReads = <T>(acct: string, fn: () => Promise<T>) => withScope(acct, [CALENDAR_SCOPE, SCOPE.calendarReadonly], lookup, fn);
   const runFull = <T>(acct: string, fn: () => Promise<T>) => withScope(acct, [CALENDAR_SCOPE], lookup, fn);
 
   return [
     {
       name: "calendar_get_event",
       readOnly: true,
+      access: "read",
       description: `Get one event in full: attendees with response status, Meet link, recurrence, reminders. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account, event_id: eventId, calendar_id: calendarId }, required: ["account", "event_id"] },
       handler: async (args: { account: string; event_id: string; calendar_id?: string }) =>
-        runEvents(args.account, async () => {
+        runEventReads(args.account, async () => {
           const cal = await getClient(args.account);
           const res = await cal.events.get({ calendarId: args.calendar_id || "primary", eventId: args.event_id });
           return asText({ ...describeEvent(res.data), reminders: res.data.reminders, color_id: res.data.colorId, visibility: res.data.visibility, transparency: res.data.transparency, creator: res.data.creator?.email });
@@ -574,6 +590,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_search_events",
       readOnly: true,
+      access: "read",
       description: `Search events by free text (summary, description, location, attendees) within an optional time window, on one calendar or on every calendar in the account. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -589,7 +606,7 @@ export function createCalendarExtraTools(
         required: ["account", "q"],
       },
       handler: async (args: { account: string; q: string; time_min?: string; time_max?: string; calendar_id?: string; all_calendars?: boolean; max_results?: number }) =>
-        runEvents(args.account, async () => {
+        runEventReads(args.account, async () => {
           const cal = await getClient(args.account);
           let ids: Array<{ id: string; summary?: string }> = [{ id: args.calendar_id || "primary" }];
           if (args.all_calendars) {
@@ -615,6 +632,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_instances",
       readOnly: true,
+      access: "read",
       description: `List the individual occurrences of a recurring event. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -629,7 +647,7 @@ export function createCalendarExtraTools(
         required: ["account", "event_id"],
       },
       handler: async (args: { account: string; event_id: string; calendar_id?: string; time_min?: string; time_max?: string; max_results?: number }) =>
-        runEvents(args.account, async () => {
+        runEventReads(args.account, async () => {
           const cal = await getClient(args.account);
           const res = await cal.events.instances({
             calendarId: args.calendar_id || "primary",
@@ -644,6 +662,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_quick_add",
       readOnly: false,
+      access: "send_share_delete",
       description: `Create an event from a natural-language sentence such as 'Lunch with Sam Friday 12pm'. Google parses the text. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -665,6 +684,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_move_event",
       readOnly: false,
+      access: "send_share_delete",
       description: `Move an event to another calendar in the same account, changing its organizer calendar. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -692,6 +712,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_create_calendar",
       readOnly: false,
+      access: "write",
       description: `Create a new secondary calendar. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -716,6 +737,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_update_calendar",
       readOnly: false,
+      access: "write",
       description: `Change a calendar's title, description, location or time zone. Only the fields you pass change. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -745,6 +767,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_delete_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `DESTRUCTIVE: permanently delete a secondary calendar and every event on it. This cannot be undone. The primary calendar cannot be deleted. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -763,6 +786,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_acl",
       readOnly: true,
+      access: "read",
       description: `List who a calendar is shared with and their roles. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account, calendar_id: calendarId }, required: ["account"] },
       handler: async (args: { account: string; calendar_id?: string }) =>
@@ -775,6 +799,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_share_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `Share a calendar by granting a role to a user, group, domain, or everyone (scope_type 'default', which makes it public). Roles: freeBusyReader, reader, writer, owner. ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -807,6 +832,7 @@ export function createCalendarExtraTools(
     {
       name: "calendar_unshare_calendar",
       readOnly: false,
+      access: "send_share_delete",
       description: `Remove a sharing rule from a calendar. Get rule_id from calendar_list_acl (e.g. 'user:sam@example.com'). ${accountDesc()}`,
       inputSchema: {
         type: "object" as const,
@@ -823,10 +849,11 @@ export function createCalendarExtraTools(
     {
       name: "calendar_list_colors",
       readOnly: true,
+      access: "read",
       description: `List the calendar and event color ids and their hex values. ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>
-        runEvents(args.account, async () => {
+        runEventReads(args.account, async () => {
           const cal = await getClient(args.account);
           const res = await cal.colors.get();
           return asText({ calendar: res.data.calendar, event: res.data.event });
@@ -835,10 +862,11 @@ export function createCalendarExtraTools(
     {
       name: "calendar_get_settings",
       readOnly: true,
+      access: "read",
       description: `Get the account's Calendar settings (time zone, week start, default event length and similar). ${accountDesc()}`,
       inputSchema: { type: "object" as const, properties: { account }, required: ["account"] },
       handler: async (args: { account: string }) =>
-        runFull(args.account, async () => {
+        runCalendarReads(args.account, async () => {
           const cal = await getClient(args.account);
           const res = await cal.settings.list();
           return asText(Object.fromEntries((res.data.items || []).map((s: any) => [s.id, s.value])));
