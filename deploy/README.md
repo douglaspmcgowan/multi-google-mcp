@@ -85,6 +85,25 @@ $env:MULTI_GOOGLE_CONFIG = "$env:USERPROFILE\.config\multi-google-mcp-family\con
 
 Remove it: `Uninstall-ConnectorHost.ps1 -PublicPath /family -Port 47888`.
 
+## Connect a client
+
+One command on the connector's computer prints the steps and approves the client they register:
+
+```powershell
+npm --prefix "$env:USERPROFILE\multi-google-mcp" run clients:connect -- <client>
+npm --prefix "$env:USERPROFILE\multi-google-mcp" run clients:connect -- <client> --family
+```
+
+It waits up to 5 minutes and approves the one pending local client registered since 10 minutes before it started; with several it approves none. Only the host can approve: it needs the store and its key.
+
+| `<client>` | Connects with | Approval | Syntax checked 2026-12-31 |
+|---|---|---|---|
+| `claude-code` | `claude mcp add --transport http`, then `claude mcp login` | by the command | [docs](https://code.claude.com/docs/en/mcp) |
+| `claude-ai` | custom connector on claude.ai | automatic | [docs](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) |
+| `codex` | `codex mcp add --url` (starts the sign-in; `codex mcp login` to retry) | by the command | [docs](https://learn.chatgpt.com/docs/extend/mcp) |
+| `cursor` | `~/.cursor/mcp.json`; desktop and CLI only | by the command | [docs](https://docs.grok.com/build/agents-window/mcp) (where cursor.com/docs/mcp redirects) |
+| `script` | [`mcp-remote`](https://github.com/punkpeye/mcp-remote) 0.21.1 (third party) as a stdio server | by the command | its README |
+
 ## Clients
 
 | Command | Effect |

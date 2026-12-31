@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { EncryptedStore, LOCK_STALE_MS, parseStoreKey, withFileLock } from "../src/http/store.js";
-import { clientsCommand, migrateConfig } from "../src/store-cli.js";
+import { approveNewClient, clientsCommand, connectCommand, migrateConfig } from "../src/store-cli.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mgm-store-"));
 const key = () => crypto.randomBytes(32).toString("base64");
@@ -152,4 +152,29 @@ test("clients list expires pending clients older than 24 h, never approved ones"
   });
   clientsCommand(store, "list", undefined, now);
   assert.deepEqual(Object.keys(store.data.clients), ["mine"]);
+});
+
+test("clients connect approves the one new local client, and none when two are pending", async () => {
+  const store = EncryptedStore.open(path.join(tmp(), "store.enc"), { MULTI_GOOGLE_STORE_KEY: key() });
+  const now = 1_700_000_000_000;
+  const add = (id: string, ageS: number, uri = "http://localhost:1/cb") =>
+    store.update((s) => void (s.clients[id] = { client_id: id, client_id_issued_at: now / 1000 - ageS, redirect_uris: [uri] }));
+  add("old", 3600);
+  add("hosted", 1, "https://claude.ai/api/mcp/auth_callback");
+  let t = now;
+  const done = await approveNewClient(store, { now: () => t, sleep: async () => void (add("mine", 0), (t += 1000)) });
+  assert.equal(done.code, 0);
+  assert.deepEqual(Object.values(store.data.clients).filter((c) => c.approved_at).map((c) => c.client_id), ["mine"]);
+  add("a", 1);
+  add("b", 1);
+  assert.match((await approveNewClient(store, { now: () => now })).text, /none was approved/);
+  assert.ok(!store.data.clients.a.approved_at && !store.data.clients.b.approved_at);
+});
+
+test("clients connect prints the family address, and only the host can approve", async () => {
+  const out: string[] = [];
+  const env = { MULTI_GOOGLE_PUBLIC_BASE_URL: "https://h.ts.net/", MULTI_GOOGLE_STORE: path.join(tmp(), "none.enc") };
+  assert.equal(await connectCommand(["claude-ai", "--family"], env, (l) => out.push(l)), 0);
+  assert.match(out.join("\n"), /https:\/\/h\.ts\.net\/family\/mcp/);
+  await assert.rejects(connectCommand(["codex"], env, () => {}), /No connector store/);
 });

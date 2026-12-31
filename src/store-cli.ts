@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { errorReason, getConfigPath, type Config } from "./config.js";
 import { EncryptedStore, DEFAULT_STORE_FILE, STORE_KEY_ENV, storeKeyFile } from "./http/store.js";
-import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
+import { ALLOWED_REDIRECTS, approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
 
 /**
  * npm run store:keygen  -- new key into the Windows User environment (never printed).
@@ -11,6 +14,8 @@ import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient 
  * npm run clients:list | clients:approve -- <client_id> | clients:revoke -- <client_id>
  *   -- manage connector clients (DCR registrations). Safe while the server runs: every write is a locked
  *      read-modify-write of the store.
+ * npm run clients:connect -- <client> [--family] -- prints that client's connect steps, then approves the
+ *   pending client it registers. Like approve, it needs the store and its key, so only the host can.
  * No command prints a key, a token or a secret.
  */
 
@@ -49,6 +54,90 @@ export function clientsCommand(store: EncryptedStore, sub: string, id: string | 
     return `Revoked ${id} and every code and token issued to it.`;
   }
   throw new Error("Usage: store-cli clients list | approve <client_id> | revoke <client_id>");
+}
+
+export const CONNECT_CLIENTS = ["claude-code", "claude-ai", "codex", "cursor", "script"] as const;
+export type ConnectClient = (typeof CONNECT_CLIENTS)[number];
+
+/** Syntax sources and dates: deploy/README.md, "Connect a client". */
+export function connectSteps(client: ConnectClient, url: string, name: string): string {
+  const steps: Record<ConnectClient, string[]> = {
+    "claude-code": [
+      `claude mcp add --transport http --scope user ${name} ${url}`,
+      `claude mcp login ${name}    (no local browser: add --no-browser and paste the redirect URL back)`,
+    ],
+    "claude-ai": [
+      `Open https://claude.ai/customize/connectors -> + Add -> Add custom connector, URL ${url}`,
+      `Sign-in: OAuth with automatic registration (DCR), not Claude's OAuth client (CIMD). Add, then Connect.`,
+      `No approval needed: claude.ai is approved when it registers. Claude Code cloud sessions get the connector too.`,
+    ],
+    codex: [`codex mcp add ${name} --url ${url}`, `codex mcp login ${name}    (only if add did not start the sign-in; no local browser: add --no-browser)`],
+    cursor: [
+      `Add to ~/.cursor/mcp.json: {"mcpServers":{"${name}":{"url":"${url}"}}}`,
+      `Desktop: connect it in Cursor's MCP settings. CLI: agent mcp login ${name}`,
+      `Cursor web and cloud agents, and releases that redirect to cursor://, are refused by this connector.`,
+    ],
+    script: [
+      `Run as a stdio MCP server (does the OAuth and keeps tokens in ~/.mcp-auth): npx -y mcp-remote@0.21.1 ${url}`,
+      `To sign in once and list the tools: npx -y -p mcp-remote@0.21.1 mcp-remote-client ${url}`,
+    ],
+  };
+  const lines = steps[client].map((l, i) => `${i + 1}. ${l}`);
+  if (client !== "claude-ai") {
+    lines.push(`In the browser, "Awaiting approval" is expected: after "Approved" below, reload that page and sign in with an allowed Google account.`);
+  }
+  return lines.join("\n");
+}
+
+/** A registration this recent counts, so connecting first and running the command second works too. */
+const JUST_REGISTERED_MS = 10 * 60 * 1000;
+
+/**
+ * Waits for the one pending loopback client registered just before or after `start` and approves it.
+ * With several it approves none, since it cannot tell which one is the caller's.
+ */
+export async function approveNewClient(
+  store: EncryptedStore,
+  { now = Date.now, sleep = () => delay(1000), waitMs = 5 * 60 * 1000 }: { now?: () => number; sleep?: () => Promise<unknown>; waitMs?: number } = {}
+): Promise<{ text: string; code: number }> {
+  const start = now();
+  const since = Math.floor((start - JUST_REGISTERED_MS) / 1000);
+  do {
+    const found = Object.values(store.data.clients).filter(
+      (c) => !c.approved_at && (c.client_id_issued_at ?? 0) >= since && !c.redirect_uris.some((u) => ALLOWED_REDIRECTS.includes(String(u)))
+    );
+    if (found.length === 1) {
+      const c = found[0];
+      clientsCommand(store, "approve", c.client_id, now());
+      return { text: `Approved ${c.client_id} ${JSON.stringify(String(c.client_name ?? "").slice(0, 60))}. Reload the "Awaiting approval" page, or log in again.`, code: 0 };
+    }
+    if (found.length > 1) {
+      return { text: `${found.length} clients are pending, so none was approved. Approve the id on your "Awaiting approval" page:\n${listClients(store, now()).join("\n")}\nnpm run clients:approve -- <client_id>`, code: 1 };
+    }
+    await sleep();
+  } while (now() - start < waitMs);
+  return { text: "No client registered. Start the steps above, then run this command again.", code: 1 };
+}
+
+/** `clients connect <client> [--family]`: prints the steps, then approves what that client registers. */
+export async function connectCommand(
+  args: string[],
+  env: Record<string, string | undefined> = process.env,
+  print: (text: string) => void = console.log
+): Promise<number> {
+  const family = args.includes("--family");
+  const client = args.find((a) => a !== "--family") as ConnectClient;
+  if (!CONNECT_CLIENTS.includes(client)) throw new Error(`Usage: npm run clients:connect -- ${CONNECT_CLIENTS.join("|")} [--family]`);
+  const base = (env.MULTI_GOOGLE_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "") || "https://<node>.<tailnet>.ts.net";
+  const url = `${base}${family ? "/family" : ""}/mcp`;
+  print(connectSteps(client, url, family ? "multi-google-family" : "multi-google"));
+  if (client === "claude-ai") return 0;
+  const file = family ? path.join(os.homedir(), ".config", "multi-google-mcp-family", "store.enc") : storeFileOf(env);
+  if (!fs.existsSync(file)) throw new Error(`No connector store at ${file}. Approval runs on the connector's computer.`);
+  print("\nWaiting up to 5 minutes for the client to register. Leave this running and do the steps.");
+  const { text, code } = await approveNewClient(EncryptedStore.open(file, env));
+  print(text);
+  return code;
 }
 
 /** Copies client id/secret and accounts from a plaintext config into the store. Returns the account names. */
@@ -132,7 +221,7 @@ export function keygen(force: boolean, storeFile: string = storeFileOf()): void 
   console.log(`${STORE_KEY_ENV} written to the Windows User environment. Open a new terminal, then run: npm run store:migrate`);
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === "keygen") return keygen(rest.includes("--force"));
   if (cmd === "migrate") {
@@ -141,20 +230,22 @@ function main(): void {
     console.log(`Migrated ${names.length} account(s) (${names.join(", ")}) and the OAuth client into ${file}. config.json is unchanged; the stdio server keeps using it.`);
     return;
   }
+  if (cmd === "clients" && rest[0] === "connect") {
+    process.exitCode = await connectCommand(rest.slice(1));
+    return;
+  }
   if (cmd === "clients") {
     const file = storeFileOf();
     console.log(clientsCommand(EncryptedStore.open(file), rest[0] ?? "", rest[1]));
     return;
   }
-  console.log("Usage: store-cli keygen [--force] | migrate | clients list|approve|revoke [client_id]");
+  console.log("Usage: store-cli keygen [--force] | migrate | clients list|approve|revoke [client_id] | clients connect <client> [--family]");
   process.exitCode = 2;
 }
 
 if (process.argv[1] && /store-cli\.(ts|js)$/.test(process.argv[1])) {
-  try {
-    main();
-  } catch (e: any) {
+  main().catch((e: any) => {
     console.error(e?.message ?? String(e));
     process.exit(1);
-  }
+  });
 }
