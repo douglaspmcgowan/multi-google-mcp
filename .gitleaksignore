@@ -1,0 +1,5 @@
+# Old lane result records on unmerged branches. Each value is a random result-receipt marker, not a credential.
+# The launcher now sends it as a commit trailer, so new records do not carry it.
+68bcc4463404d0169206322b609cc80373533864:.fleet-results/ccl-61562310b54d.json:generic-api-key:3
+19a7c611654f927321fc1d315e2a17511b139e89:.fleet-results/ccl-5e4bc3b6cd5b.json:generic-api-key:3
+2f5ba1293e8adbc4d70495ca1f793bfef66bcfdf:.fleet-results/ccl-1a09a4439ab1.json:generic-api-key:1
