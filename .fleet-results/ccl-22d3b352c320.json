@@ -1,0 +1,1 @@
+{"lane_id": "ccl-22d3b352c320", "result": "PR #44 (not merged), commit 0630263: clients:connect now only prints steps; approval needs the id: npm run clients:approve -- <client_id> (no id lists pending clients). New tests failed before the change; npm test 424/424; scan checks green."}
