@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { EncryptedStore, LOCK_STALE_MS, parseStoreKey, withFileLock } from "../src/http/store.js";
-import { clientsCommand, migrateConfig } from "../src/store-cli.js";
+import { clientsCommand, connectCommand, migrateConfig } from "../src/store-cli.js";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "mgm-store-"));
 const key = () => crypto.randomBytes(32).toString("base64");
@@ -152,4 +152,31 @@ test("clients list expires pending clients older than 24 h, never approved ones"
   });
   clientsCommand(store, "list", undefined, now);
   assert.deepEqual(Object.keys(store.data.clients), ["mine"]);
+});
+
+test("clients connect approves nothing: the operator names the id from the pending list", () => {
+  const file = path.join(tmp(), "store.enc");
+  const env = { MULTI_GOOGLE_STORE_KEY: key(), MULTI_GOOGLE_STORE: file, MULTI_GOOGLE_PUBLIC_BASE_URL: "https://h.ts.net/" };
+  const store = EncryptedStore.open(file, env);
+  const now = Math.floor(Date.now() / 1000);
+  store.update((s) => {
+    s.clients.lone = { client_id: "lone", client_id_issued_at: now, client_name: "Claude Code", redirect_uris: ["http://localhost:1/cb"] };
+    s.clients.done = { client_id: "done", client_id_issued_at: now, redirect_uris: [], approved_at: now };
+  });
+  const out: string[] = [];
+  connectCommand(["claude-code"], env, (l) => out.push(l));
+  assert.match(out.join("\n"), /npm run clients:approve -- <client_id>/);
+  assert.ok(!EncryptedStore.open(file, env).data.clients.lone.approved_at);
+  assert.throws(() => clientsCommand(store, "approve", undefined), (e: Error) => {
+    assert.match(e.message, /lone  PENDING  registered .*"Claude Code"  -> localhost:1/);
+    assert.doesNotMatch(e.message, /done/);
+    return true;
+  });
+});
+
+test("clients connect --family prints the family address and store", () => {
+  const out: string[] = [];
+  connectCommand(["codex", "--family"], { MULTI_GOOGLE_PUBLIC_BASE_URL: "https://h.ts.net/" }, (l) => out.push(l));
+  assert.match(out.join("\n"), /https:\/\/h\.ts\.net\/family\/mcp/);
+  assert.match(out.join("\n"), /multi-google-mcp-family\\store\.enc/);
 });

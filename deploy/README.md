@@ -85,12 +85,37 @@ $env:MULTI_GOOGLE_CONFIG = "$env:USERPROFILE\.config\multi-google-mcp-family\con
 
 Remove it: `Uninstall-ConnectorHost.ps1 -PublicPath /family -Port 47888`.
 
+## Connect a client
+
+Print a client's steps:
+
+```powershell
+npm --prefix "$env:USERPROFILE\multi-google-mcp" run clients:connect -- <client>
+npm --prefix "$env:USERPROFILE\multi-google-mcp" run clients:connect -- <client> --family
+```
+
+It approves nothing. The browser's "Awaiting approval" page shows the client's id; approve that id, and no other, on the connector's computer (only it has the store and key):
+
+```powershell
+npm --prefix "$env:USERPROFILE\multi-google-mcp" run clients:approve -- <client_id>
+```
+
+Without an id, `clients:approve` lists the pending clients. Anyone can register through the public address, so a lone or familiar-looking entry is not proof it is yours. For the family connector, set `MULTI_GOOGLE_STORE` as in [A second connector](#a-second-connector).
+
+| `<client>` | Connects with | Approval | Syntax checked 2026-12-31 |
+|---|---|---|---|
+| `claude-code` | `claude mcp add --transport http`, then `claude mcp login` | `clients:approve` | [docs](https://code.claude.com/docs/en/mcp) |
+| `claude-ai` | custom connector on claude.ai | automatic | [docs](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) |
+| `codex` | `codex mcp add --url` (starts the sign-in; `codex mcp login` to retry) | `clients:approve` | [docs](https://learn.chatgpt.com/docs/extend/mcp) |
+| `cursor` | `~/.cursor/mcp.json`; desktop and CLI only | `clients:approve` | [docs](https://docs.grok.com/build/agents-window/mcp) (where cursor.com/docs/mcp redirects) |
+| `script` | [`mcp-remote`](https://github.com/punkpeye/mcp-remote) 0.21.1 (third party) as a stdio server | `clients:approve` | its README |
+
 ## Clients
 
 | Command | Effect |
 |---|---|
 | `npm run clients:list` | every registered client: id, PENDING/approved, name, registration time, redirect host, live tokens |
-| `npm run clients:approve -- <client_id>` | lets that client complete sign-in |
+| `npm run clients:approve -- <client_id>` | lets that client complete sign-in; without an id, lists the pending ones |
 | `npm run clients:revoke -- <client_id>` | deletes the client and every code and token issued to it |
 
 All three, and `store:migrate`, are safe while the server runs: each write takes a lock file beside the store and re-reads it first, and the server re-reads the store when it changes.
