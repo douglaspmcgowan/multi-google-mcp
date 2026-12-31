@@ -2,11 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { errorReason, getConfigPath, type Config } from "./config.js";
 import { EncryptedStore, DEFAULT_STORE_FILE, STORE_KEY_ENV, storeKeyFile } from "./http/store.js";
-import { ALLOWED_REDIRECTS, approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
+import { approveClient, clientHasLiveTokens, expirePendingClients, revokeClient } from "./http/provider.js";
 
 /**
  * npm run store:keygen  -- new key into the Windows User environment (never printed).
@@ -14,8 +13,7 @@ import { ALLOWED_REDIRECTS, approveClient, clientHasLiveTokens, expirePendingCli
  * npm run clients:list | clients:approve -- <client_id> | clients:revoke -- <client_id>
  *   -- manage connector clients (DCR registrations). Safe while the server runs: every write is a locked
  *      read-modify-write of the store.
- * npm run clients:connect -- <client> [--family] -- prints that client's connect steps, then approves the
- *   pending client it registers. Like approve, it needs the store and its key, so only the host can.
+ * npm run clients:connect -- <client> [--family] -- prints that client's connect steps. It approves nothing.
  * No command prints a key, a token or a secret.
  */
 
@@ -44,7 +42,10 @@ export function clientsCommand(store: EncryptedStore, sub: string, id: string | 
     const lines = listClients(store, now);
     return lines.length ? lines.join("\n") : "No registered clients.";
   }
-  if (!id) throw new Error(`Usage: npm run clients:${sub} -- <client_id>`);
+  if (!id) {
+    const pending = sub === "approve" ? listClients(store, now).filter((l) => /^\S+  PENDING  /.test(l)) : [];
+    throw new Error([`Usage: npm run clients:${sub} -- <client_id>`, ...pending].join("\n"));
+  }
   if (sub === "approve") {
     if (!store.update((s) => approveClient(s, id, now))) throw new Error(`No client ${id}. List them with: npm run clients:list`);
     return `Approved ${id}. Connect again from Claude.`;
@@ -84,60 +85,29 @@ export function connectSteps(client: ConnectClient, url: string, name: string): 
   };
   const lines = steps[client].map((l, i) => `${i + 1}. ${l}`);
   if (client !== "claude-ai") {
-    lines.push(`In the browser, "Awaiting approval" is expected: after "Approved" below, reload that page and sign in with an allowed Google account.`);
+    lines.push(
+      `In the browser, "Awaiting approval" is expected. On the connector's computer, approve only the client id shown on your own page:`,
+      `   npm run clients:approve -- <client_id>    (without an id it lists the pending clients)`,
+      `Then reload the page and sign in with an allowed Google account.`
+    );
   }
   return lines.join("\n");
 }
 
-/** A registration this recent counts, so connecting first and running the command second works too. */
-const JUST_REGISTERED_MS = 10 * 60 * 1000;
-
-/**
- * Waits for the one pending loopback client registered just before or after `start` and approves it.
- * With several it approves none, since it cannot tell which one is the caller's.
- */
-export async function approveNewClient(
-  store: EncryptedStore,
-  { now = Date.now, sleep = () => delay(1000), waitMs = 5 * 60 * 1000 }: { now?: () => number; sleep?: () => Promise<unknown>; waitMs?: number } = {}
-): Promise<{ text: string; code: number }> {
-  const start = now();
-  const since = Math.floor((start - JUST_REGISTERED_MS) / 1000);
-  do {
-    const found = Object.values(store.data.clients).filter(
-      (c) => !c.approved_at && (c.client_id_issued_at ?? 0) >= since && !c.redirect_uris.some((u) => ALLOWED_REDIRECTS.includes(String(u)))
-    );
-    if (found.length === 1) {
-      const c = found[0];
-      clientsCommand(store, "approve", c.client_id, now());
-      return { text: `Approved ${c.client_id} ${JSON.stringify(String(c.client_name ?? "").slice(0, 60))}. Reload the "Awaiting approval" page, or log in again.`, code: 0 };
-    }
-    if (found.length > 1) {
-      return { text: `${found.length} clients are pending, so none was approved. Approve the id on your "Awaiting approval" page:\n${listClients(store, now()).join("\n")}\nnpm run clients:approve -- <client_id>`, code: 1 };
-    }
-    await sleep();
-  } while (now() - start < waitMs);
-  return { text: "No client registered. Start the steps above, then run this command again.", code: 1 };
-}
-
-/** `clients connect <client> [--family]`: prints the steps, then approves what that client registers. */
-export async function connectCommand(
+/** `clients connect <client> [--family]`: prints the steps. Approval is a separate command naming the client id. */
+export function connectCommand(
   args: string[],
   env: Record<string, string | undefined> = process.env,
   print: (text: string) => void = console.log
-): Promise<number> {
+): void {
   const family = args.includes("--family");
   const client = args.find((a) => a !== "--family") as ConnectClient;
   if (!CONNECT_CLIENTS.includes(client)) throw new Error(`Usage: npm run clients:connect -- ${CONNECT_CLIENTS.join("|")} [--family]`);
   const base = (env.MULTI_GOOGLE_PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "") || "https://<node>.<tailnet>.ts.net";
-  const url = `${base}${family ? "/family" : ""}/mcp`;
-  print(connectSteps(client, url, family ? "multi-google-family" : "multi-google"));
-  if (client === "claude-ai") return 0;
-  const file = family ? path.join(os.homedir(), ".config", "multi-google-mcp-family", "store.enc") : storeFileOf(env);
-  if (!fs.existsSync(file)) throw new Error(`No connector store at ${file}. Approval runs on the connector's computer.`);
-  print("\nWaiting up to 5 minutes for the client to register. Leave this running and do the steps.");
-  const { text, code } = await approveNewClient(EncryptedStore.open(file, env));
-  print(text);
-  return code;
+  print(connectSteps(client, `${base}${family ? "/family" : ""}/mcp`, family ? "multi-google-family" : "multi-google"));
+  if (family && client !== "claude-ai") {
+    print(`Family connector: before approving, in PowerShell: $env:MULTI_GOOGLE_STORE = "$env:USERPROFILE\\.config\\multi-google-mcp-family\\store.enc"`);
+  }
 }
 
 /** Copies client id/secret and accounts from a plaintext config into the store. Returns the account names. */
@@ -231,8 +201,7 @@ async function main(): Promise<void> {
     return;
   }
   if (cmd === "clients" && rest[0] === "connect") {
-    process.exitCode = await connectCommand(rest.slice(1));
-    return;
+    return connectCommand(rest.slice(1));
   }
   if (cmd === "clients") {
     const file = storeFileOf();
